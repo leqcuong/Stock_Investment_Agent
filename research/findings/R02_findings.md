@@ -4,6 +4,12 @@
 
 Evidence labels: **Documented** = a primary source says so; **Observed** = seen directly in a public response or in public library source I read; **Inferred** = my reasoning; **Unknown** = could not be established from public sources. Web-page figures were extracted by a summarising fetch tool, so every number that drives a decision is marked for re-verification with `vnstock policy` / `vnstock usage` once a key exists (see §7).
 
+> **Read with Addenda A–F (end of file).** §§1–7 were written on 2026-11-05 before any key existed, and the later measurements on this machine supersede these statements:
+> - "Price history for delisted tickers is probably not retrievable" (§1 flip list, §4.3, A21 in §5, model-card item 1 in §5.2): **wrong for 2020 onward.** Delisted prices exist for 213 of 238 delisted tickers (Addenda B, F).
+> - "History window about 8 years" (model-card item 7): **not measured.** The backfill asked only for data from 2020-01-01; the provider's real depth is untested.
+> - "Vnstock = optional, non-blocking" (§1 item 4): the owner accepted vnstock as the working source for the backfill in ADR-001; the recommendation to make a documented source primary stands until R01 reports.
+> - Zero-volume rows, 1m depth (from 2023-09), index row cap and final coverage figures: Addenda C–F.
+
 ---
 
 ## 1. Recommendation (read this first)

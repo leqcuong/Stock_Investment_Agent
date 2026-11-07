@@ -5,3 +5,4 @@ logs/
 *.sqlite-shm
 __pycache__/
 *.pyc
+research/_bundles/
