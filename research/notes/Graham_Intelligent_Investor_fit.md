@@ -44,3 +44,7 @@ Net-current-asset ("net-net") stocks (Ch. 15, p. 390–391): price below current
 ## Suggested next use
 
 Hand this note to the R07 agent as an input, with the instruction to (a) probe what `Fundamental.equity.*` really returns for 10 sample tickers (depth, units, consolidated flag, dates), then (b) mark each row above computable, partial or impossible.
+
+## Update 2026-11-07 — probe result
+
+The "Data now" column above was written before probing. `Fundamental.equity.*` was probed on 5 tickers: annual statements cover 8 years (2018-2025), quarterly only 8 quarters, there are no publication dates, and `filing`, `financial_health`, `note` are not on the Community tier. Rows 3 and 5 are therefore computable over 8 years, not 10; rows 6 and 7 are possible. Details: [R07_probe_fundamental_2026-11-07.md](R07_probe_fundamental_2026-11-07.md).
