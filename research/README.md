@@ -73,7 +73,7 @@ The handoff goes straight from specification to build. This phase is inserted be
 | R04 | research agent (Claude) + 4 read-only sub-agents | Written 2026-11-07; recommends Option A (build custom), G2 not triggered; registry facts re-checked, class/line citations are sub-agent reads | [R04_findings.md](findings/R04_findings.md) |
 | R05 | — | Not started | — |
 | R06 | Codex | Written; bibliography verified, Vietnam evidence thin (5 of 12), liquidity-gate count now estimated | [R06_findings.md](findings/R06_findings.md) |
-| R07 | research agent (Claude) | **Partial** 2026-11-07: Q1, Q2, Q4, Q5, Q7 answered (deadlines, availability-date policy, vnstock fit); metric catalog (Q3) and factor evidence (Q6) not done | [R07_findings.md](findings/R07_findings.md), [probe note](notes/R07_probe_fundamental_2026-11-07.md) |
+| R07 | research agent (Claude) | Written 2026-11-07; all seven questions answered (deadlines, availability-date policy, metric catalog, factor evidence); legal citations still need a primary-source check, factor studies read at abstract level, insurers unknown | [R07_findings.md](findings/R07_findings.md), [probe note](notes/R07_probe_fundamental_2026-11-07.md) |
 | R08 | Codex (web chat) | Written; citations and arithmetic independently verified 2026-11-07 (no invented source; S14 mislabelled as a China study and a few bibliography gaps, see the verification note) | [R08_findings.md](findings/R08_findings.md) |
 | R09–R11 | — | Not started | — |
 
