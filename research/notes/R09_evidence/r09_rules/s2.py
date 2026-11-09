@@ -1,0 +1,11 @@
+import sqlite3, pandas as pd
+c=sqlite3.connect("file:D:/AI/VN_Stock_Scanner/data/market_daily.sqlite?mode=ro",uri=True)
+print(c.execute("select exchange,tier,count(*) from symbols group by 1,2").fetchall())
+print(c.execute("select batch,count(*),min(d),max(d) from daily_bars group by 1").fetchall())
+print(c.execute("select count(*) from (select symbol,d from daily_bars group by 1,2 having count(*)>1)").fetchall())
+print(c.execute("select * from daily_bars where symbol='FPT' order by d desc limit 3").fetchall())
+print(c.execute("select * from daily_bars where symbol='FPT' order by d limit 3").fetchall())
+print(c.execute("select * from meta").fetchall())
+c2=sqlite3.connect("file:D:/AI/VN_Stock_Scanner/data/intraday_1m.sqlite?mode=ro",uri=True)
+print(c2.execute("select * from bars_1m where symbol='FPT' order by ts limit 3").fetchall())
+print(c2.execute("select count(distinct symbol),min(ts),max(ts) from bars_1m").fetchall())

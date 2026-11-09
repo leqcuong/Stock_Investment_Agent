@@ -51,7 +51,7 @@ R06 left this count "Unknown". It implies roughly 130–240 names per session, a
 ## Data-side defects noticed
 
 - VN30 index has 1,706 sessions vs 1,707 for the other indices: 2025-04-04 is missing from the VN30 series.
-- 25 delisted tickers unknown to the provider (R02 Addendum F); MES/PX1 identical series.
+- 34 delisted tickers have no prices at all: 25 unknown to the provider plus 9 that returned empty (the earlier "25 unknown, 213 of 238 covered" counted completed jobs, not tickers with rows; corrected 2026-11-09 from the database: 204 of 238 delisted have bars). R08 repeats the 213 figure, which came from our bundle. MES/PX1 identical series.
 - R02 sections 1–7 predate the crawl; a banner now lists superseded statements. R06 cites R02 at commit edca46d (before Addenda D–F); its zero-volume figure (21%) is now 32.5%.
 
 ## Not verified by anyone

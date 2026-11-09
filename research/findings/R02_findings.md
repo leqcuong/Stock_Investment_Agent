@@ -5,7 +5,7 @@
 Evidence labels: **Documented** = a primary source says so; **Observed** = seen directly in a public response or in public library source I read; **Inferred** = my reasoning; **Unknown** = could not be established from public sources. Web-page figures were extracted by a summarising fetch tool, so every number that drives a decision is marked for re-verification with `vnstock policy` / `vnstock usage` once a key exists (see §7).
 
 > **Read with Addenda A–F (end of file).** §§1–7 were written on 2026-11-05 before any key existed, and the later measurements on this machine supersede these statements:
-> - "Price history for delisted tickers is probably not retrievable" (§1 flip list, §4.3, A21 in §5, model-card item 1 in §5.2): **wrong for 2020 onward.** Delisted prices exist for 213 of 238 delisted tickers (Addenda B, F).
+> - "Price history for delisted tickers is probably not retrievable" (§1 flip list, §4.3, A21 in §5, model-card item 1 in §5.2): **wrong for 2020 onward.** Delisted prices exist for **204 of 238** delisted tickers (213 crawl jobs completed, but 9 returned no rows; corrected 2026-11-09 from the database, Addenda B, F).
 > - "History window about 8 years" (model-card item 7): **not measured.** The backfill asked only for data from 2020-01-01; the provider's real depth is untested.
 > - "Vnstock = optional, non-blocking" (§1 item 4): the owner accepted vnstock as the working source for the backfill in ADR-001; the recommendation to make a documented source primary stands until R01 reports.
 > - Zero-volume rows, 1m depth (from 2023-09), index row cap and final coverage figures: Addenda C–F.
@@ -400,13 +400,13 @@ The pilot stored only **999 rows per index starting 2022-11** for VNINDEX, VN30,
 | --- | --- | --- | --- |
 | Daily, tier 0 indices (VNINDEX, VN30, HNXINDEX, UPCOMINDEX, VN100) | 5 | 6,832 | 0 (VN100 index has ~1 row) |
 | Daily, VN100 / other HOSE / HNX+UPCoM | 100 / 308 / 1,109 | 160,645 / 493,290 / 1,626,875 | 0 |
-| Daily, delisted | 213 of 238 | 191,411 | **25** |
+| Daily, delisted | 213 of 238 jobs done (**204 with rows**, 9 empty) | 191,411 | **25** failed (plus the 9 empty = 34 with no prices) |
 | 1m, VN100 / other HOSE / HNX+UPCoM | 100 / 308 / 1,109 | 14.10 M / 9.13 M / 5.91 M | 0 |
 | 1m, delisted | 213 jobs done (many returned few or 0 rows) | 255,660 | **25** |
 
 Totals: 2,479,049 daily rows (`market_daily.sqlite`, 0.27 GB) and 29,402,326 one-minute rows (`intraday_1m.sqlite`, 1.68 GB; 1,615 symbols have at least one row; range 2023-09-11 to 2026-11-06). Storage came out far below the 3 GB projection because many HNX/UPCoM and delisted symbols have sparse or no 1m history.
 
-**The 25 failures** are `VNSTOCK_INPUT_SYMBOL_UNKNOWN` ("source 'vci' has no symbol …", e.g. BLU, BPW, DKH): they are delisted tickers the provider no longer keeps. They are a source limit, not a network fault; delisted coverage is therefore 213/238 (89.5%). The same code marks them `transient` and spends three retries (about 4 minutes) per job. It should be classified as a permanent skip (follow-up, not changed here).
+**The 25 failures** are `VNSTOCK_INPUT_SYMBOL_UNKNOWN` ("source 'vci' has no symbol …", e.g. BLU, BPW, DKH): they are delisted tickers the provider no longer keeps. They are a source limit, not a network fault; delisted coverage is therefore 204/238 (85.7%) with rows (213 jobs completed, 9 of them returned nothing; counted from the database on 2026-11-09). The same code marks them `transient` and spends three retries (about 4 minutes) per job. It should be classified as a permanent skip (follow-up, not changed here).
 
 **Final validation (`backfill.py validate`, 2026-11-07 00:56):**
 
