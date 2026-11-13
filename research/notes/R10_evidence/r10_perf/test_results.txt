@@ -1,0 +1,21 @@
+test_01_withdrawal_capped_at_settled_cash (__main__.A23.test_01_withdrawal_capped_at_settled_cash) ... ok
+test_02_record_mode_negative_cash_flagged_equity_unchanged_by_flow_rule (__main__.A23.test_02_record_mode_negative_cash_flagged_equity_unchanged_by_flow_rule) ... ok
+test_03_receivable_release_is_not_return_and_unlocks_withdrawal (__main__.A23.test_03_receivable_release_is_not_return_and_unlocks_withdrawal) ... ok
+test_04_deposit_during_drawdown (__main__.A23.test_04_deposit_during_drawdown) ... ok
+test_05_withdrawal_during_drawdown (__main__.A23.test_05_withdrawal_during_drawdown) ... ok
+test_06_withdrawal_at_peak_no_false_drawdown (__main__.A23.test_06_withdrawal_at_peak_no_false_drawdown) ... ok
+test_07_deposit_does_not_move_peak (__main__.A23.test_07_deposit_does_not_move_peak) ... ok
+test_08_gate_boundaries (__main__.A23.test_08_gate_boundaries) ... ok
+test_09_flow_timing_sensitivity (__main__.A23.test_09_flow_timing_sensitivity) ... ok
+test_10_chain_linking_exact (__main__.A23.test_10_chain_linking_exact) ... ok
+test_11_missing_equity_is_not_zero (__main__.A23.test_11_missing_equity_is_not_zero) ... ok
+test_12_gap_with_flow_breaks_segment (__main__.A23.test_12_gap_with_flow_breaks_segment) ... ok
+test_13_tiny_base_and_full_withdrawal_restart (__main__.A23.test_13_tiny_base_and_full_withdrawal_restart) ... ok
+test_14_delisted_mark_is_return (__main__.A23.test_14_delisted_mark_is_return) ... ok
+test_15_dividend_receivable (__main__.A23.test_15_dividend_receivable) ... ok
+test_16_dietz_vs_twr (__main__.A23.test_16_dietz_vs_twr) ... ok
+
+----------------------------------------------------------------------
+Ran 16 tests in 0.001s
+
+OK

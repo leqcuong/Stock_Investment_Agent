@@ -1,0 +1,20 @@
+Random equally weighted portfolios of liquid HOSE names, buy at close t, worst portfolio close over 10 sessions; per-position s=max(19.56%,m*sigma20*sqrt10)
+exceedance = share of portfolios whose realised loss path exceeds J (J as fraction of portfolio value)
+ m=3 diff n=3 all             draws=3000 mean J_add= 25.4% (exc  0.27%) | J rho_x=.5,rho_s=1= 20.8% (exc  0.57%) | J rho=0= 14.9% (exc  2.53%) | J .5/.5= 20.8% (exc  0.57%) | q99 loss 19.9%
+ m=3 diff n=3 2022 Q2-Q4      draws=2000 mean J_add= 32.3% (exc  0.50%) | J rho_x=.5,rho_s=1= 26.5% (exc  2.60%) | J rho=0= 19.1% (exc 10.60%) | J .5/.5= 26.5% (exc  2.60%) | q99 loss 27.5%
+ m=3 diff n=3 2023-2026 calm  draws=2000 mean J_add= 23.3% (exc  0.45%) | J rho_x=.5,rho_s=1= 19.1% (exc  0.70%) | J rho=0= 13.6% (exc  1.95%) | J .5/.5= 19.1% (exc  0.70%) | q99 loss 16.5%
+ m=3 diff n=6 all             draws=3000 mean J_add= 25.4% (exc  0.33%) | J rho_x=.5,rho_s=1= 19.4% (exc  1.30%) | J rho=0= 10.6% (exc  9.17%) | J .5/.5= 19.4% (exc  1.30%) | q99 loss 20.3%
+ m=3 diff n=6 2022 Q2-Q4      draws=2000 mean J_add= 32.3% (exc  0.30%) | J rho_x=.5,rho_s=1= 24.8% (exc  2.55%) | J rho=0= 13.5% (exc 22.65%) | J .5/.5= 24.8% (exc  2.55%) | q99 loss 24.4%
+ m=3 diff n=6 2023-2026 calm  draws=2000 mean J_add= 23.5% (exc  0.15%) | J rho_x=.5,rho_s=1= 18.0% (exc  0.45%) | J rho=0=  9.7% (exc  4.85%) | J .5/.5= 18.0% (exc  0.45%) | q99 loss 14.3%
+ m=3 same n=3 all             draws=3000 mean J_add= 25.5% (exc  0.47%) | J rho_x=.5,rho_s=1= 25.5% (exc  0.47%) | J rho=0= 25.5% (exc  0.47%) | J .5/.5= 20.9% (exc  1.27%) | q99 loss 23.4%
+ m=3 same n=3 2022 Q2-Q4      draws=2000 mean J_add= 32.8% (exc  0.75%) | J rho_x=.5,rho_s=1= 32.8% (exc  0.75%) | J rho=0= 32.8% (exc  0.75%) | J .5/.5= 26.9% (exc  3.05%) | q99 loss 28.7%
+ m=3 same n=3 2023-2026 calm  draws=2000 mean J_add= 23.3% (exc  0.45%) | J rho_x=.5,rho_s=1= 23.3% (exc  0.45%) | J rho=0= 23.3% (exc  0.45%) | J .5/.5= 19.1% (exc  0.75%) | q99 loss 17.2%
+ m=4 diff n=3 all             draws=3000 mean J_add= 31.7% (exc  0.30%) | J rho_x=.5,rho_s=1= 26.0% (exc  0.57%) | J rho=0= 18.7% (exc  1.73%) | J .5/.5= 26.0% (exc  0.57%) | q99 loss 21.4%
+ m=4 diff n=3 2022 Q2-Q4      draws=2000 mean J_add= 41.9% (exc  0.05%) | J rho_x=.5,rho_s=1= 34.4% (exc  0.45%) | J rho=0= 24.8% (exc  4.05%) | J .5/.5= 34.4% (exc  0.45%) | q99 loss 27.5%
+ m=4 diff n=3 2023-2026 calm  draws=2000 mean J_add= 28.3% (exc  0.30%) | J rho_x=.5,rho_s=1= 23.3% (exc  0.65%) | J rho=0= 16.8% (exc  1.30%) | J .5/.5= 23.3% (exc  0.65%) | q99 loss 17.8%
+ m=4 diff n=6 all             draws=3000 mean J_add= 31.4% (exc  0.10%) | J rho_x=.5,rho_s=1= 24.1% (exc  0.67%) | J rho=0= 13.2% (exc  4.47%) | J .5/.5= 24.1% (exc  0.67%) | q99 loss 20.0%
+ m=4 diff n=6 2022 Q2-Q4      draws=2000 mean J_add= 41.9% (exc  0.00%) | J rho_x=.5,rho_s=1= 32.2% (exc  0.20%) | J rho=0= 17.7% (exc 10.30%) | J .5/.5= 32.2% (exc  0.20%) | q99 loss 24.2%
+ m=4 diff n=6 2023-2026 calm  draws=2000 mean J_add= 28.4% (exc  0.10%) | J rho_x=.5,rho_s=1= 21.8% (exc  0.75%) | J rho=0= 11.9% (exc  2.55%) | J .5/.5= 21.8% (exc  0.75%) | q99 loss 15.4%
+ m=4 same n=3 all             draws=3000 mean J_add= 31.6% (exc  0.17%) | J rho_x=.5,rho_s=1= 31.6% (exc  0.17%) | J rho=0= 31.6% (exc  0.17%) | J .5/.5= 25.9% (exc  0.33%) | q99 loss 21.6%
+ m=4 same n=3 2022 Q2-Q4      draws=2000 mean J_add= 43.1% (exc  0.15%) | J rho_x=.5,rho_s=1= 43.1% (exc  0.15%) | J rho=0= 43.1% (exc  0.15%) | J .5/.5= 35.4% (exc  0.50%) | q99 loss 29.9%
+ m=4 same n=3 2023-2026 calm  draws=2000 mean J_add= 28.4% (exc  0.60%) | J rho_x=.5,rho_s=1= 28.4% (exc  0.60%) | J rho=0= 28.4% (exc  0.60%) | J .5/.5= 23.3% (exc  0.90%) | q99 loss 21.3%

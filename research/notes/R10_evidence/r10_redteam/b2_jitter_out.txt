@@ -1,0 +1,5 @@
+2025-26 liquid name-days 56141 median |ds/s| 0.467% p90 7.48% p99 26.09%
+share of days with |ds/s|>=5%: 15.1%, >=10%: 6.8%
+5-session |ds/s| median 4.1% p90 24.9%
+sidx20 range 2025-26: min 0.0037 max 0.0307 ; floor-binding share (2*sidx*3*sqrt10 > chain): 48.6%
+last day: share of liquid names whose sigma_eff is the INDEX floor: 58%

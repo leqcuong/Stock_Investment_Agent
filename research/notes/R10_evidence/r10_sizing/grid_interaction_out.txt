@@ -1,0 +1,61 @@
+entry 50000 default tariff 0.15%/0.15%/tax0.1%, 1 tick entry+stop slip, lot 100, no other positions
+
+== gate10bn(cap VND10m)
+equity   stop%  q_allowed  binding           planned stress  name  liq   (shares, un-floored)
+   100m     3         0  STRESS                270     99   199   199
+   100m     5         0  STRESS                175     99   199   199
+   100m     7         0  STRESS                130     99   199   199
+   100m    10         0  PLANNED+STRESS         93     99   199   199
+   100m    15         0  PLANNED+STRESS         63     99   199   199
+   200m     3       100  STRESS+LIQUIDITY      541    199   399   199
+   200m     5       100  STRESS+LIQUIDITY      351    199   399   199
+   200m     7       100  STRESS+LIQUIDITY      260    199   399   199
+   200m    10       100  PLANNED+STRESS+LIQUIDITY      187    199   399   199
+   200m    15       100  PLANNED+STRESS+LIQUIDITY      127    199   399   199
+   500m     3       100  LIQUIDITY            1354    498   998   199
+   500m     5       100  LIQUIDITY             879    498   998   199
+   500m     7       100  LIQUIDITY             650    498   998   199
+   500m    10       100  LIQUIDITY             468    498   998   199
+   500m    15       100  LIQUIDITY             319    498   998   199
+  1000m     3       100  LIQUIDITY            2708    997  1996   199
+  1000m     5       100  LIQUIDITY            1758    997  1996   199
+  1000m     7       100  LIQUIDITY            1301    997  1996   199
+  1000m    10       100  LIQUIDITY             936    997  1996   199
+  1000m    15       100  LIQUIDITY             638    997  1996   199
+  2000m     3       100  LIQUIDITY            5416   1994  3992   199
+  2000m     5       100  LIQUIDITY            3516   1994  3992   199
+  2000m     7       100  LIQUIDITY            2603   1994  3992   199
+  2000m    10       100  LIQUIDITY            1873   1994  3992   199
+  2000m    15       100  LIQUIDITY            1276   1994  3992   199
+
+== median(cap VND40m)
+equity   stop%  q_allowed  binding           planned stress  name  liq   (shares, un-floored)
+   100m     3         0  STRESS                270     99   199   798
+   100m     5         0  STRESS                175     99   199   798
+   100m     7         0  STRESS                130     99   199   798
+   100m    10         0  PLANNED+STRESS         93     99   199   798
+   100m    15         0  PLANNED+STRESS         63     99   199   798
+   200m     3       100  STRESS                541    199   399   798
+   200m     5       100  STRESS                351    199   399   798
+   200m     7       100  STRESS                260    199   399   798
+   200m    10       100  PLANNED+STRESS        187    199   399   798
+   200m    15       100  PLANNED+STRESS        127    199   399   798
+   500m     3       400  STRESS               1354    498   998   798
+   500m     5       400  STRESS                879    498   998   798
+   500m     7       400  STRESS                650    498   998   798
+   500m    10       400  PLANNED+STRESS        468    498   998   798
+   500m    15       300  PLANNED               319    498   998   798
+  1000m     3       700  LIQUIDITY            2708    997  1996   798
+  1000m     5       700  LIQUIDITY            1758    997  1996   798
+  1000m     7       700  LIQUIDITY            1301    997  1996   798
+  1000m    10       700  LIQUIDITY             936    997  1996   798
+  1000m    15       600  PLANNED               638    997  1996   798
+  2000m     3       700  LIQUIDITY            5416   1994  3992   798
+  2000m     5       700  LIQUIDITY            3516   1994  3992   798
+  2000m     7       700  LIQUIDITY            2603   1994  3992   798
+  2000m    10       700  LIQUIDITY            1873   1994  3992   798
+  2000m    15       700  LIQUIDITY            1276   1994  3992   798
+gate10bn(cap VND10m) stop 5 % : liquidity first binds at equity ~ 105.0 m VND
+gate10bn(cap VND10m) stop 10 % : liquidity first binds at equity ~ 110.0 m VND
+median(cap VND40m) stop 5 % : liquidity first binds at equity ~ 705.0 m VND
+median(cap VND40m) stop 10 % : liquidity first binds at equity ~ 750.0 m VND

@@ -1,0 +1,4 @@
+end 959.5 profit -40.5 TWR 0.045 IRR -0.07251976661015197 MD -0.07363636363636364
+stress value cap 49.85044865403788 planned value cap 76.92307692307693 name cap 100.0 cash 20.0
+E excluding receivable 820.0 -> stress cap 40.877367896311064
+after receivable settles at T+3 open: cash 200.0

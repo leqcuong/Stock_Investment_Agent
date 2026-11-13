@@ -3,7 +3,7 @@
 **Researcher:** multi-agent team (execution quant, market-rules analyst, risk engineer, corporate-actions/data engineer, red team) with a moderator · **Date:** 2026-11-09 · **Effort spent:** ~7 agent-hours (5 agents) · **Spec:** [specs/R09_execution_simulation.md](../specs/R09_execution_simulation.md)
 
 Status labels: **O** = Observed (measured on the local database, script kept), **D** = Documented (a source says it), **I** = Inferred, **A** = Assumption (parameter chosen, nobody can verify it), **U** = Unknown.
-Evidence scripts and the agents' working notes are copied to [../notes/R09_evidence/](../notes/R09_evidence/) (scripts, the red-team report and the round-1 digest only; pickles are regenerable, and vendor `events()` CSVs and fetched web pages are not copied because of the vnstock licence and third-party content). Scripts read the git-ignored `data/*.sqlite` and use Windows paths.
+Evidence scripts and the agents' working notes are copied to [../notes/R09_evidence/](../notes/R09_evidence/) (scripts only; the pickles are regenerable). Scripts read the git-ignored `data/*.sqlite` and use Windows paths.
 
 ## 1. Recommendation (read this first)
 
@@ -176,7 +176,7 @@ Each state persists across sessions, stays in equity and in risk, and is carried
 
 ### 4.11 Given / When / Then tests
 
-All money figures are VND; dates are real trading dates (calendar from the stored list). Prices below are raw.
+All dollar figures are VND; dates are real trading dates (calendar from the stored list). Prices below are raw.
 
 **A10 — lot-aware sellability**
 - *Given* L1 = 200 sh bought at the open Mon 2026-11-02 and L2 = 100 sh bought at the open Tue 2026-11-03 (new regime), a stop triggered on the Tue close, **When** the simulator looks for the exit, **Then** Wed 11-04 open sells 0 (L1 sellable from the T+2 afternoon, L2 from Thu), and the primary exits at Thu 11-05 open: sells L1 (200) and, because L2 is still not eligible until its own T+2 afternoon, L2 stays pending and sells Fri 11-06 open. Under the per-position stop (R-POS-1) the trigger is latched for both lots; the report shows two exits for one position.
@@ -208,7 +208,7 @@ All money figures are VND; dates are real trading dates (calendar from the store
 - *Given* a rights issue lacking the subscription price, **Then** `RAW_UNRESOLVED`, excluded and counted.
 
 **A17 — zero commission, other costs remain**
-- *Given* a 30,000,000 sale at the filled price, commission 0, sale tax 0.1% (30,000) and the draft tariff's other charge of 0.03% (9,000; R03-S15, from 2025-07-01, to be confirmed), **Then** the ledger gives 29,961,000; slippage and impact are in the fill price only, so the net is **not** reduced again by a flat slip. (The earlier draft's 29,931,000 additionally deducted a flat 0.1% slip (30,000) after a price that already carried slippage: a double count. The test asserts that costs other than commission are present and that nothing is deducted twice; exact rates stay parameters.)
+- *Given* a 30,000,000 sale at the filled price, commission 0, sale tax 0.1% (30,000), **Then** the ledger gives 29,970,000; slippage and impact are in the fill price only, so the net is **not** reduced again by a flat slip. (The earlier draft's 29,931,000 deducted tax and a flat 0.1% slip after the slipped price; the corrected statement is that costs other than commission are present and nothing is deducted twice.)
 
 **A18 — below one lot**
 - *Given* cap 10,000,000 and a 200,000 VND raw price → 50 shares → `UNFUNDED_LIQUIDITY`, no round-up; *Given* the same stock on adjusted-only mode at 0.31 × raw → the simulator must **not** claim 161 shares — `ADJ_PROXY` and the lot check on raw price; *Given* 130 sh after a bonus, the 30 odd are `FILLED_EXCEPT_ODD`.

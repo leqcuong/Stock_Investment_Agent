@@ -1,0 +1,34 @@
+sample name-days 185190
+n_ret20 in [0,13]: 133 name-days (0.07%)
+n_ret20 in [14,15]: 116 name-days (0.06%)
+n_ret20 in [16,17]: 136 name-days (0.07%)
+n_ret20 in [18,19]: 87 name-days (0.05%)
+n_ret20 in [20,20]: 184718 name-days (99.75%)
+
+exceedance of 19.56% (10-sess path) by sigma20 bucket:
+  sigma20 [0.0000,0.0050): exceed 0.00% n=1589
+  sigma20 [0.0050,0.0100): exceed 0.81% n=10299
+  sigma20 [0.0100,0.0125): exceed 1.34% n=12356
+  sigma20 [0.0125,0.0150): exceed 1.05% n=15649
+  sigma20 [0.0150,0.0200): exceed 1.30% n=34516
+  sigma20 [0.0200,0.0300): exceed 2.34% n=61399
+  sigma20 [0.0300,1.0000): exceed 7.34% n=49382
+
+by n_ret20 bucket (thin/stale):
+  n_ret in [10,13]: exceed 5.26% n=133  mean sigma 0.0299
+  n_ret in [14,15]: exceed 4.31% n=116  mean sigma 0.0227
+  n_ret in [16,17]: exceed 2.21% n=136  mean sigma 0.0298
+  n_ret in [18,19]: exceed 5.75% n=87  mean sigma 0.0380
+  n_ret in [20,20]: exceed 3.19% n=184718  mean sigma 0.0240
+
+exceedance by sigma20/sigma60 ratio:
+  ratio [0,0.5): exceed 0.27% n=4392
+  ratio [0.5,0.7): exceed 1.41% n=22611
+  ratio [0.7,1.0): exceed 2.97% n=71969
+  ratio [1.0,1.5): exceed 4.12% n=82792
+  ratio [1.5,9): exceed 0.99% n=3032
+
+Design s (m=3, idx floor): overall exceed 0.84%; where the chain floor binds (31.5% of name-days) exceed 1.34%; where vol term binds 0.61%
+
+sigma(14 returns)/sigma(20 returns) quantiles q05,q25,q50,q75,q95: [0.64 0.89 1.02 1.11 1.18]
+q ratio -> sizing error: size prop to 1/s, so 5%/95% =  [0.84 1.56]

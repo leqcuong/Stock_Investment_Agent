@@ -1,0 +1,11 @@
+test_s1_gap_no_flows_links_one_return_no_interpolation (__main__.T.test_s1_gap_no_flows_links_one_return_no_interpolation) ... ok
+test_s2_declared_flow_in_gap_breaks_segment (__main__.T.test_s2_declared_flow_in_gap_breaks_segment) ... ok
+test_s3_unknown_flows_default_breaks_even_if_equity_jumped (__main__.T.test_s3_unknown_flows_default_breaks_even_if_equity_jumped) ... ok
+test_s4_unknown_never_releases_a_pause (__main__.T.test_s4_unknown_never_releases_a_pause) ... ok
+test_s5_no_account_is_unavailable_not_zero (__main__.T.test_s5_no_account_is_unavailable_not_zero) ... ok
+test_s6_stale_full_gate_becomes_unknown_when_expired (__main__.T.test_s6_stale_full_gate_becomes_unknown_when_expired) ... ok
+
+----------------------------------------------------------------------
+Ran 6 tests in 0.001s
+
+OK

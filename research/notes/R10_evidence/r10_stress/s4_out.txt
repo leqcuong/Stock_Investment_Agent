@@ -1,0 +1,41 @@
+=== Average pairwise correlation of DAILY returns among liquid HOSE names (>=70% of days in the liquid sample)
+  2023-2026 calm                     days= 956 names= 98 | mean pair corr: same-ICB=0.433 (pairs 490), cross-ICB=0.345, all=0.354
+  2021                               days= 250 names= 95 | mean pair corr: same-ICB=0.391 (pairs 471), cross-ICB=0.303, all=0.312
+  2022 Q2-Q4                         days= 191 names=103 | mean pair corr: same-ICB=0.517 (pairs 540), cross-ICB=0.452, all=0.459
+  covid(2020-01..06)                 days= 121 names= 29 | mean pair corr: same-ICB=0.522 (pairs 49), cross-ICB=0.474, all=0.480
+  2020-03 only                       days=  22 names= 32 | mean pair corr: same-ICB=0.520 (pairs 57), cross-ICB=0.496, all=0.499
+  VNINDEX day <= -2% (all years)     days=  91 names= 76 | mean pair corr: same-ICB=0.347 (pairs 320), cross-ICB=0.279, all=0.286
+  VNINDEX day <= -3% (all years)     days=  53 names= 70 | mean pair corr: same-ICB=0.276 (pairs 272), cross-ICB=0.208, all=0.215
+  VNINDEX |day|<0.5% (quiet)         days= 746 names= 86 | mean pair corr: same-ICB=0.165 (pairs 391), cross-ICB=0.050, all=0.062
+
+=== Average pairwise correlation of 5-session returns (every 5th day)
+  2023-2026 calm: periods=191 names=98 same-ICB=0.408 cross=0.327 all=0.335
+  2022 Q2-Q4: periods=39 names=102 same-ICB=0.552 cross=0.505 all=0.510
+
+=== Conditional on VNINDEX 10-session return window (entry t, close to t+10): mean/median/p5 of liquid HOSE stock 10-session return and ratio to index
+ index10 in (-1.00,-0.15]: windows=   8 stock obs=   367 mean idx= -18.3% | stock mean= -19.6% (ratio 1.07) med= -21.0% p5= -30.5% p1= -33.0%  P(stock<=-19.6%)= 58.3%
+ index10 in (-0.15,-0.10]: windows=  25 stock obs=  2680 mean idx= -12.2% | stock mean= -15.7% (ratio 1.29) med= -16.2% p5= -31.2% p1= -38.0%  P(stock<=-19.6%)= 35.6%
+ index10 in (-0.10,-0.07]: windows=  64 stock obs=  7156 mean idx=  -8.3% | stock mean= -11.4% (ratio 1.37) med= -11.1% p5= -27.0% p1= -35.1%  P(stock<=-19.6%)= 16.7%
+ index10 in (-0.07,-0.03]: windows= 202 stock obs= 21871 mean idx=  -4.5% | stock mean=  -5.5% (ratio 1.24) med=  -5.2% p5= -18.7% p1= -26.8%  P(stock<=-19.6%)=  4.1%
+ index10 in (-0.03,+0.03]: windows= 937 stock obs=107084 mean idx=   0.2% | stock mean=   0.7% (ratio 2.63) med=   0.0% p5=  -9.7% p1= -16.8%  P(stock<=-19.6%)=  0.6%
+ index10 in (+0.03,+1.00]: windows= 461 stock obs= 48867 mean idx=   5.2% | stock mean=   5.2% (ratio 1.00) med=   4.0% p5=  -5.3% p1= -10.7%  P(stock<=-19.6%)=  0.2%
+ pooled slope of stock10 on index10 in windows with idx10<=-8%: 0.87 (n windows 72)
+ pooled slope in calm windows |idx10|<3%: 1.26
+
+=== Joint stress sqrt(sum_ij L_i L_j rho_ij), each L_i = 1% of equity (the position-stress limit); effect of rho
+ empirical daily-return corr: calm same=0.43 cross=0.34; 2022Q2-Q4 same=0.52 cross=0.45; VNINDEX<=-2% days same=0.35 cross=0.28; <=-3% days same=0.28 cross=0.21
+ case | rho=0 | calm emp | 2022 emp | mkt<=-2% days emp | mkt<=-3% days emp | rho=1
+ 6 names, 6 different sectors   |  2.45% |  4.04% |  4.42% |  3.79% |  3.50% |  6.00%
+ 6 names, 2 sectors x 3         |  2.45% |  4.17% |  4.51% |  3.90% |  3.61% |  6.00%
+ 6 names, one sector            |  2.45% |  4.36% |  4.64% |  4.05% |  3.78% |  6.00%
+ 3 names, one sector            |  1.73% |  2.37% |  2.47% |  2.25% |  2.16% |  3.00%
+ 3 names, 3 sectors             |  1.73% |  2.25% |  2.39% |  2.16% |  2.06% |  3.00%
+ 9 names, 3 sectors x 3         |  3.00% |  5.95% |  6.53% |  5.50% |  5.02% |  9.00%
+
+ Max number of 1%-stress positions admitted by a 3% joint cap (cross-sector all):
+   rho=0                 : 9 names (all different sectors)  | one sector: 9 names
+   calm emp              : 4 names (all different sectors)  | one sector: 3 names
+   2022 emp              : 3 names (all different sectors)  | one sector: 3 names
+   mkt<=-2% days emp     : 4 names (all different sectors)  | one sector: 4 names
+   mkt<=-3% days emp     : 4 names (all different sectors)  | one sector: 4 names
+   rho=1                 : 3 names (all different sectors)  | one sector: 3 names

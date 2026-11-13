@@ -1,0 +1,29 @@
+EOD-latched stop exits: n 66571
+--- all
+  stop 3%: n=30549 mean exit loss=5.06% mean excess=2.06pp  median excess=1.30  mean excess/sigma20=0.84 gamma(LS thru origin)=0.77  mean sigma at entry=2.61%
+  stop 5%: n=21285 mean exit loss=7.30% mean excess=2.30pp  median excess=1.53  mean excess/sigma20=0.92 gamma(LS thru origin)=0.79  mean sigma at entry=2.75%
+  stop 7%: n=14737 mean exit loss=9.62% mean excess=2.62pp  median excess=1.82  mean excess/sigma20=1.02 gamma(LS thru origin)=0.86  mean sigma at entry=2.88%
+--- 2023+
+  stop 3%: n=17614 mean exit loss=4.61% mean excess=1.61pp  median excess=1.00  mean excess/sigma20=0.79 gamma(LS thru origin)=0.64  mean sigma at entry=2.32%
+  stop 5%: n=11387 mean exit loss=6.80% mean excess=1.80pp  median excess=1.16  mean excess/sigma20=0.87 gamma(LS thru origin)=0.65  mean sigma at entry=2.44%
+  stop 7%: n=7142 mean exit loss=9.03% mean excess=2.03pp  median excess=1.36  mean excess/sigma20=0.98 gamma(LS thru origin)=0.69  mean sigma at entry=2.55%
+--- 2022 Q2-Q4
+  stop 3%: n=5019 mean exit loss=6.07% mean excess=3.07pp  median excess=2.36  mean excess/sigma20=0.95 gamma(LS thru origin)=0.90  mean sigma at entry=3.32%
+  stop 5%: n=4260 mean exit loss=8.15% mean excess=3.15pp  median excess=2.51  mean excess/sigma20=0.97 gamma(LS thru origin)=0.90  mean sigma at entry=3.39%
+  stop 7%: n=3608 mean exit loss=10.42% mean excess=3.42pp  median excess=2.69  mean excess/sigma20=1.05 gamma(LS thru origin)=0.95  mean sigma at entry=3.44%
+excess = g*sigma20 + a*x [all]: g=0.60, a=0.136, R2=0.048; with intercept: c=0.31pp g=0.55 a=0.100; R2 of constant 2.5pp=-0.007
+excess = g*sigma20 + a*x [2023+]: g=0.31, a=0.210, R2=-0.005; with intercept: c=1.00pp g=0.14 a=0.093; R2 of constant 2.5pp=-0.095
+excess = g*sigma20 + a*x [2022 Q2-Q4]: g=0.74, a=0.135, R2=0.051; with intercept: c=0.69pp g=0.65 a=0.067; R2 of constant 2.5pp=-0.045
+
+mean excess (pp of entry) by sigma tercile (all period):
+x     0.03  0.05  0.07
+q                     
+low   1.48  1.81  2.26
+mid   1.94  2.07  2.20
+high  2.91  2.96  3.25
+q
+low     1.65
+mid     2.60
+high    3.81
+[all] mean(ex)/mean(sigma) = 0.83; p90 ex=6.3pp; p99 ex=11.3pp
+[2023+] mean(ex)/mean(sigma) = 0.73; p90 ex=4.9pp; p99 ex=10.4pp

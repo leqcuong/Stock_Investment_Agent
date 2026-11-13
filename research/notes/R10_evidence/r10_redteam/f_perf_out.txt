@@ -1,0 +1,9 @@
+F1 statement-equity+declared deposit (market flat): r= 1 u= 2 flags []
+F1b pre-flow equity entered: r= 0 u= 1
+F2 inception flow ignored: ['INCEPTION_FLOWS_IGNORED'] next-day flat r= 0.5
+F3 negative equity day: -1.1 0 1 PAUSE ['NEGATIVE_EQUITY']
+F3 recovery day raises DivisionByZero
+F4 weekly update default UNKNOWN flows: final u= 1 last entry flags [['GAP_FLOWS_UNKNOWN_SEGMENT_BREAK'], ['GAP_FLOWS_UNKNOWN_SEGMENT_BREAK'], ['GAP_FLOWS_UNKNOWN_SEGMENT_BREAK']]
+Counter({'STALE_OK': 30, 'STALE_EXPIRED': 10, 'OK': 9, 'INCEPTION': 1})
+F4b weekly update flows=NONE: final u= 1.0936852700000000000000000000000000000000000000000 Counter({'STALE_OK': 30, 'STALE_EXPIRED': 10, 'OK': 9, 'INCEPTION': 1}) sessions sizing CANNOT_ASSESS: 10
+F4c every-10-sessions: Counter({'STALE_EXPIRED': 60, 'STALE_OK': 30, 'OK': 9, 'INCEPTION': 1})

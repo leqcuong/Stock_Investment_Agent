@@ -1,0 +1,21 @@
+=== chain table
+HOSE k=1: 0.0700 k=2: 0.1351 k=3: 0.1956 k=5: 0.3043
+HNX k=1: 0.1000 k=2: 0.1900 k=3: 0.2710 k=5: 0.4095
+UPCoM k=1: 0.1500 k=2: 0.2775 k=3: 0.3859 k=5: 0.5563
+
+=== candidate per-position stress ratio s; exceedance = P(10-session close-path loss > s) for liquid HOSE
+ formula | all | 2020-03 only | covid(2020-01..06) | 2021 | 2022 Q2-Q4 | 2023-2026 calm | mean s (all)
+ flat 20% (handoff)         |  3.09% | 30.01% |  6.78% |  1.68% | 13.48% |  1.25% | 20.0%
+ chain k=3 19.56%           |  3.30% | 31.98% |  7.15% |  1.83% | 14.18% |  1.36% | 19.6%
+ max(19.56%,3sig*sqrt10)    |  0.98% | 12.19% |  2.86% |  0.31% |  3.33% |  0.69% | 25.3%
+ max(19.56%,4sig*sqrt10)    |  0.48% |  6.29% |  1.53% |  0.09% |  1.17% |  0.47% | 31.7%
+ max(19.56%,5sig*sqrt10)    |  0.27% |  2.75% |  0.69% |  0.03% |  0.50% |  0.31% | 38.7%
+ 4sig*sqrt10 only           |  0.79% |  7.60% |  1.97% |  0.15% |  1.56% |  0.86% | 30.5%
+
+=== HNX proxy (current-exchange HNX, band-fit clean from last contradiction... venue risk) adj-turnover gates
+ HNX gate 3bn all: n=52534 names=115 P(loss>=19.0% k=2)=6.92% P(>=27.1% k=3)=2.57% P(>=13.5%)=13.16% q1=-33.8%
+ HNX gate 3bn 2022 Q2-Q4: n=6471 names=79 P(loss>=19.0% k=2)=25.48% P(>=27.1% k=3)=11.65% P(>=13.5%)=38.11% q1=-42.8%
+ HNX gate 3bn 2023-2026 calm: n=28693 names=80 P(loss>=19.0% k=2)=2.97% P(>=27.1% k=3)=0.94% P(>=13.5%)=7.26% q1=-26.5%
+ HNX gate 1bn all: n=86431 names=157 P(loss>=19.0% k=2)=6.18% P(>=27.1% k=3)=2.23% P(>=13.5%)=12.03% q1=-32.7%
+ HNX gate 1bn 2022 Q2-Q4: n=10727 names=103 P(loss>=19.0% k=2)=22.79% P(>=27.1% k=3)=9.80% P(>=13.5%)=35.66% q1=-41.8%
+ HNX gate 1bn 2023-2026 calm: n=49149 names=119 P(loss>=19.0% k=2)=2.63% P(>=27.1% k=3)=0.79% P(>=13.5%)=6.65% q1=-25.3%

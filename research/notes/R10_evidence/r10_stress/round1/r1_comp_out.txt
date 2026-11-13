@@ -1,0 +1,26 @@
+terminal 10-session stock return vs composed stress built from component quantiles at level p (EW liquid market M, sector minus market G, stock minus sector E; beta=1)
+exceedance = share of stock-dates whose 10-session terminal loss exceeds the composed shock
+
+--- all n=188025 (stock own q1=-24.4%)
+ p=0.05: additive M+G+E:  25.4% exc  0.85% | multiplicative:  23.4% exc  1.17% | M+sqrt(G2+E2):  21.6% exc  1.57% | sqrt(M2+G2+E2):  15.2% exc  4.09% | max(M, M+G)  [conc: max]:  16.3% exc  3.44% | max(M+G, chain):  19.6% exc  2.14%
+ p=0.10: additive M+G+E:  17.8% exc  2.78% | multiplicative:  16.8% exc  3.22% | M+sqrt(G2+E2):  15.0% exc  4.23% | sqrt(M2+G2+E2):  10.6% exc  8.31% | max(M, M+G)  [conc: max]:  11.2% exc  7.56% | max(M+G, chain):  19.6% exc  2.14%
+ p=0.15: additive M+G+E:  12.7% exc  6.01% | multiplicative:  12.2% exc  6.50% | M+sqrt(G2+E2):  10.5% exc  8.40% | sqrt(M2+G2+E2):   7.5% exc 13.70% | max(M, M+G)  [conc: max]:   7.6% exc 13.56% | max(M+G, chain):  19.6% exc  2.14%
+ p=0.20: additive M+G+E:   9.8% exc  9.44% | multiplicative:   9.5% exc  9.94% | M+sqrt(G2+E2):   8.1% exc 12.53% | sqrt(M2+G2+E2):   5.8% exc 18.38% | max(M, M+G)  [conc: max]:   5.7% exc 18.74% | max(M+G, chain):  19.6% exc  2.14%
+
+--- 2022 Q2-Q4 n=22285 (stock own q1=-33.7%)
+ p=0.05: additive M+G+E:  36.6% exc  0.56% | multiplicative:  32.6% exc  1.22% | M+sqrt(G2+E2):  31.7% exc  1.43% | sqrt(M2+G2+E2):  22.7% exc  6.12% | max(M, M+G)  [conc: max]:  25.3% exc  4.29% | max(M+G, chain):  25.3% exc  4.29%
+ p=0.10: additive M+G+E:  29.7% exc  2.09% | multiplicative:  27.1% exc  3.21% | M+sqrt(G2+E2):  26.0% exc  3.83% | sqrt(M2+G2+E2):  19.0% exc  9.98% | max(M, M+G)  [conc: max]:  21.4% exc  7.41% | max(M+G, chain):  21.4% exc  7.41%
+ p=0.15: additive M+G+E:  24.8% exc  4.64% | multiplicative:  23.1% exc  5.84% | M+sqrt(G2+E2):  21.9% exc  7.00% | sqrt(M2+G2+E2):  16.1% exc 14.22% | max(M, M+G)  [conc: max]:  18.3% exc 10.91% | max(M+G, chain):  19.6% exc  9.37%
+ p=0.20: additive M+G+E:  20.3% exc  8.53% | multiplicative:  19.2% exc  9.75% | M+sqrt(G2+E2):  18.0% exc 11.35% | sqrt(M2+G2+E2):  13.3% exc 19.48% | max(M, M+G)  [conc: max]:  15.1% exc 16.08% | max(M+G, chain):  19.6% exc  9.37%
+
+--- 2023-2026 calm n=114258 (stock own q1=-18.6%)
+ p=0.05: additive M+G+E:  19.4% exc  0.82% | multiplicative:  18.2% exc  1.08% | M+sqrt(G2+E2):  16.2% exc  1.57% | sqrt(M2+G2+E2):  11.5% exc  4.28% | max(M, M+G)  [conc: max]:  12.0% exc  3.87% | max(M+G, chain):  19.6% exc  0.79%
+ p=0.10: additive M+G+E:  13.5% exc  2.86% | multiplicative:  12.9% exc  3.23% | M+sqrt(G2+E2):  11.1% exc  4.64% | sqrt(M2+G2+E2):   7.9% exc  9.17% | max(M, M+G)  [conc: max]:   8.0% exc  9.10% | max(M+G, chain):  19.6% exc  0.79%
+ p=0.15: additive M+G+E:  10.3% exc  5.48% | multiplicative:  10.0% exc  5.91% | M+sqrt(G2+E2):   8.5% exc  8.24% | sqrt(M2+G2+E2):   6.1% exc 13.88% | max(M, M+G)  [conc: max]:   6.0% exc 14.22% | max(M+G, chain):  19.6% exc  0.79%
+ p=0.20: additive M+G+E:   8.2% exc  8.71% | multiplicative:   8.0% exc  9.10% | M+sqrt(G2+E2):   6.7% exc 12.13% | sqrt(M2+G2+E2):   4.8% exc 18.42% | max(M, M+G)  [conc: max]:   4.7% exc 19.06% | max(M+G, chain):  19.6% exc  0.79%
+
+--- covid(2020-01..06) n=4062 (stock own q1=-29.2%)
+ p=0.05: additive M+G+E:  31.2% exc  0.44% | multiplicative:  28.3% exc  1.38% | M+sqrt(G2+E2):  27.0% exc  1.85% | sqrt(M2+G2+E2):  19.4% exc  5.64% | max(M, M+G)  [conc: max]:  21.9% exc  4.06% | max(M+G, chain):  21.9% exc  4.06%
+ p=0.10: additive M+G+E:  24.4% exc  2.88% | multiplicative:  22.7% exc  3.50% | M+sqrt(G2+E2):  21.5% exc  4.19% | sqrt(M2+G2+E2):  15.8% exc  7.63% | max(M, M+G)  [conc: max]:  17.6% exc  6.28% | max(M+G, chain):  19.6% exc  5.59%
+ p=0.15: additive M+G+E:  15.1% exc  8.07% | multiplicative:  14.4% exc  8.81% | M+sqrt(G2+E2):  12.7% exc 10.34% | sqrt(M2+G2+E2):   9.0% exc 14.89% | max(M, M+G)  [conc: max]:   9.9% exc 13.39% | max(M+G, chain):  19.6% exc  5.59%
+ p=0.20: additive M+G+E:  11.6% exc 11.40% | multiplicative:  11.1% exc 11.89% | M+sqrt(G2+E2):   9.7% exc 13.79% | sqrt(M2+G2+E2):   6.8% exc 19.82% | max(M, M+G)  [conc: max]:   7.5% exc 17.65% | max(M+G, chain):  19.6% exc  5.59%

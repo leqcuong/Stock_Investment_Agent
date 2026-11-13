@@ -1,0 +1,61 @@
+{
+ "hwm_e_mid": {
+  "share_HALF": 0.06557377049180328,
+  "share_PAUSE": 0.7547055251973285,
+  "share_FULL": 0.17972070431086826,
+  "state_changes": 72,
+  "first_non_full_idx": 49
+ },
+ "hwm_e_low": {
+  "share_HALF": 0.07103825136612021,
+  "share_PAUSE": 0.7589556769884639,
+  "share_FULL": 0.1700060716454159,
+  "state_changes": 66,
+  "first_non_full_idx": 12
+ },
+ "review20_e_mid": {
+  "share_HALF": 0.15664845173041894,
+  "share_PAUSE": 0.1979356405585914,
+  "share_FULL": 0.6454159077109897,
+  "state_changes": 171,
+  "first_non_full_idx": 49
+ },
+ "review20_e_low": {
+  "share_HALF": 0.1809350333940498,
+  "share_PAUSE": 0.18822100789313903,
+  "share_FULL": 0.6308439587128112,
+  "state_changes": 175,
+  "first_non_full_idx": 12
+ },
+ "roll60_e_mid": {
+  "share_HALF": 0.1596842744383728,
+  "share_PAUSE": 0.2877959927140255,
+  "share_FULL": 0.5525197328476017,
+  "state_changes": 160,
+  "first_non_full_idx": 49
+ },
+ "roll60_e_low": {
+  "share_HALF": 0.18032786885245902,
+  "share_PAUSE": 0.2726168791742562,
+  "share_FULL": 0.5470552519732848,
+  "state_changes": 150,
+  "first_non_full_idx": 12
+ },
+ "first_trigger_e_mid": {
+  "HALF": "2020-06-15",
+  "PAUSE": "2020-06-26"
+ },
+ "first_trigger_e_low": {
+  "HALF": "2020-04-21",
+  "PAUSE": "2020-06-24"
+ },
+ "start_gap_pp_first_invested_days": [
+  0.35,
+  1.15,
+  1.48,
+  1.4,
+  1.46
+ ],
+ "share_sessions_Elow_dd_ge4_while_Emid_dd_lt4": 0.010321797207043109,
+ "mean_dd_gap_pp_(low_minus_mid)": -0.15319255459979259
+}

@@ -1,0 +1,8 @@
+ADDITIVE dd mult 1 names funded 4 qs [400, 400, 400, 200, 0, 0, 0, 0, 0, 0] invested %E 14.03
+ADDITIVE dd mult 1/2 names funded 7 qs [200, 200, 200, 200, 200, 200, 200, 0, 0, 0] invested %E 14.03
+ADDITIVE dd mult 1/4 names funded 10 qs [100, 100, 100, 100, 100, 100, 100, 100, 100, 100] invested %E 10.02
+CORR dd mult 1 names funded 4 qs [400, 400, 400, 200, 0, 0, 0, 0, 0, 0] invested %E 14.03
+CORR dd mult 1/2 names funded 7 qs [200, 200, 200, 200, 200, 200, 200, 0, 0, 0] invested %E 14.03
+CORR dd mult 1/4 names funded 10 qs [100, 100, 100, 100, 100, 100, 100, 100, 100, 100] invested %E 10.02
+unreported 5% holding: OK 400 PROVISIONAL ['EQUITY_COMPONENT_MISMATCH']
+unreported 0.4% holding: OK 400 COMPLETE []

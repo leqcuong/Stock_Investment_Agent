@@ -1,0 +1,79 @@
+=== Overnight gap = open_t / close_(t-1) - 1, liquid HOSE (adj-turnover gate proxy), t with consecutive rows, by prior-day return bucket
+-- all days
+  all years              n=189145 mean=  0.11% med=  0.00% p10= -1.01% p5= -1.79% p1= -5.82% | P(gap<=-1%)= 10.1% P(<=-3%)=  2.5% P(<=-5%)=  1.3% min=-32.8%
+  2020                   n= 12410 mean=  0.02% med=  0.00% p10= -1.22% p5= -2.37% p1= -6.56% | P(gap<=-1%)= 12.0% P(<=-3%)=  3.8% P(<=-5%)=  2.1% min=-28.4%
+  2021                   n= 30418 mean=  0.10% med=  0.00% p10= -1.24% p5= -2.03% p1= -6.10% | P(gap<=-1%)= 12.7% P(<=-3%)=  2.8% P(<=-5%)=  1.4% min=-11.2%
+  2022                   n= 30928 mean= -0.14% med=  0.00% p10= -2.10% p5= -3.65% p1= -6.87% | P(gap<=-1%)= 20.5% P(<=-3%)=  6.5% P(<=-5%)=  3.3% min=-32.8%
+  2023                   n= 28242 mean=  0.28% med=  0.18% p10= -0.68% p5= -1.23% p1= -2.76% | P(gap<=-1%)=  6.6% P(<=-3%)=  0.8% P(<=-5%)=  0.2% min=-7.0%
+  2024                   n= 30538 mean=  0.18% med=  0.08% p10= -0.56% p5= -0.98% p1= -2.22% | P(gap<=-1%)=  4.9% P(<=-3%)=  0.5% P(<=-5%)=  0.2% min=-7.0%
+  2025                   n= 32344 mean=  0.22% med=  0.15% p10= -0.67% p5= -1.23% p1= -6.39% | P(gap<=-1%)=  6.4% P(<=-3%)=  1.8% P(<=-5%)=  1.3% min=-7.0%
+  2026                   n= 24265 mean=  0.09% med=  0.00% p10= -0.88% p5= -1.44% p1= -3.91% | P(gap<=-1%)=  8.3% P(<=-3%)=  1.5% P(<=-5%)=  0.8% min=-13.7%
+  2022 Q2-Q4             n= 22285 mean= -0.17% med=  0.00% p10= -2.26% p5= -3.85% p1= -6.87% | P(gap<=-1%)= 21.5% P(<=-3%)=  7.1% P(<=-5%)=  3.4% min=-7.0%
+  2023-2026 calm         n=115389 mean=  0.20% med=  0.11% p10= -0.69% p5= -1.21% p1= -3.28% | P(gap<=-1%)=  6.5% P(<=-3%)=  1.1% P(<=-5%)=  0.6% min=-13.7%
+  2020-03 only           n=   770 mean= -1.48% med= -0.55% p10= -6.56% p5= -6.89% p1= -6.97% | P(gap<=-1%)= 43.8% P(<=-3%)= 28.4% P(<=-5%)= 19.7% min=-7.0%
+-- prior day <=-3%
+  all years              n= 17771 mean= -0.71% med=  0.00% p10= -5.12% p5= -6.82% p1= -6.97% | P(gap<=-1%)= 30.5% P(<=-3%)= 15.6% P(<=-5%)= 10.2% min=-9.9%
+  2020                   n=   947 mean= -1.26% med=  0.00% p10= -6.54% p5= -6.89% p1= -6.98% | P(gap<=-1%)= 39.7% P(<=-3%)= 25.8% P(<=-5%)= 17.7% min=-9.9%
+  2021                   n=  3096 mean= -0.97% med= -0.24% p10= -5.00% p5= -6.79% p1= -6.97% | P(gap<=-1%)= 35.3% P(<=-3%)= 15.1% P(<=-5%)= 10.0% min=-7.0%
+  2022                   n=  5721 mean= -1.18% med= -0.34% p10= -6.39% p5= -6.87% p1= -6.98% | P(gap<=-1%)= 40.7% P(<=-3%)= 24.2% P(<=-5%)= 15.3% min=-7.0%
+  2023                   n=  2294 mean=  0.00% med=  0.00% p10= -2.04% p5= -3.15% p1= -6.05% | P(gap<=-1%)= 18.4% P(<=-3%)=  5.6% P(<=-5%)=  1.9% min=-7.0%
+  2024                   n=  1567 mean= -0.01% med=  0.00% p10= -1.68% p5= -2.77% p1= -6.77% | P(gap<=-1%)= 16.0% P(<=-3%)=  4.0% P(<=-5%)=  2.3% min=-7.0%
+  2025                   n=  2291 mean= -0.58% med=  0.00% p10= -6.76% p5= -6.92% p1= -6.98% | P(gap<=-1%)= 26.5% P(<=-3%)= 15.5% P(<=-5%)= 13.5% min=-7.0%
+  2026                   n=  1855 mean= -0.12% med=  0.00% p10= -2.06% p5= -4.11% p1= -6.96% | P(gap<=-1%)= 18.8% P(<=-3%)=  7.1% P(<=-5%)=  4.0% min=-7.0%
+  2022 Q2-Q4             n=  4499 mean= -1.13% med= -0.32% p10= -6.17% p5= -6.86% p1= -6.97% | P(gap<=-1%)= 40.6% P(<=-3%)= 24.0% P(<=-5%)= 14.7% min=-7.0%
+  2023-2026 calm         n=  8007 mean= -0.20% med=  0.00% p10= -2.49% p5= -6.08% p1= -6.96% | P(gap<=-1%)= 20.3% P(<=-3%)=  8.5% P(<=-5%)=  5.8% min=-7.0%
+  2020-03 only           n=   266 mean= -2.44% med= -2.09% p10= -6.88% p5= -6.94% p1= -6.98% | P(gap<=-1%)= 56.8% P(<=-3%)= 45.1% P(<=-5%)= 33.8% min=-7.0%
+-- prior day <=-5%
+  all years              n=  8802 mean= -1.35% med= -0.36% p10= -6.80% p5= -6.92% p1= -6.99% | P(gap<=-1%)= 42.1% P(<=-3%)= 27.2% P(<=-5%)= 18.9% min=-7.0%
+  2020                   n=   456 mean= -2.24% med= -2.00% p10= -6.89% p5= -6.95% p1= -6.99% | P(gap<=-1%)= 55.7% P(<=-3%)= 42.1% P(<=-5%)= 31.4% min=-7.0%
+  2021                   n=  1429 mean= -1.61% med= -0.53% p10= -6.79% p5= -6.91% p1= -6.99% | P(gap<=-1%)= 43.7% P(<=-3%)= 26.9% P(<=-5%)= 19.5% min=-7.0%
+  2022                   n=  3644 mean= -1.74% med= -0.99% p10= -6.83% p5= -6.92% p1= -6.99% | P(gap<=-1%)= 49.8% P(<=-3%)= 33.9% P(<=-5%)= 22.4% min=-7.0%
+  2023                   n=   981 mean= -0.35% med=  0.00% p10= -3.09% p5= -4.49% p1= -6.83% | P(gap<=-1%)= 27.5% P(<=-3%)= 10.6% P(<=-5%)=  4.1% min=-7.0%
+  2024                   n=   591 mean= -0.27% med=  0.00% p10= -2.83% p5= -5.88% p1= -6.96% | P(gap<=-1%)= 23.2% P(<=-3%)=  9.1% P(<=-5%)=  5.8% min=-7.0%
+  2025                   n=  1028 mean= -1.41% med= -0.27% p10= -6.93% p5= -6.97% p1= -6.99% | P(gap<=-1%)= 41.5% P(<=-3%)= 32.2% P(<=-5%)= 29.0% min=-7.0%
+  2026                   n=   673 mean= -0.35% med=  0.00% p10= -4.13% p5= -6.88% p1= -6.98% | P(gap<=-1%)= 26.9% P(<=-3%)= 14.0% P(<=-5%)=  8.2% min=-7.0%
+  2022 Q2-Q4             n=  2963 mean= -1.58% med= -0.83% p10= -6.77% p5= -6.91% p1= -6.98% | P(gap<=-1%)= 48.1% P(<=-3%)= 32.3% P(<=-5%)= 20.7% min=-7.0%
+  2023-2026 calm         n=  3273 mean= -0.67% med=  0.00% p10= -6.64% p5= -6.92% p1= -6.98% | P(gap<=-1%)= 31.0% P(<=-3%)= 17.8% P(<=-5%)= 13.0% min=-7.0%
+  2020-03 only           n=   184 mean= -3.02% med= -3.94% p10= -6.91% p5= -6.95% p1= -6.98% | P(gap<=-1%)= 65.2% P(<=-3%)= 52.7% P(<=-5%)= 42.4% min=-7.0%
+-- prior day floor(<=-6.7%)
+  all years              n=  5416 mean= -2.05% med= -1.29% p10= -6.90% p5= -6.95% p1= -6.99% | P(gap<=-1%)= 52.7% P(<=-3%)= 38.0% P(<=-5%)= 27.6% min=-7.0%
+  2020                   n=   276 mean= -3.14% med= -3.94% p10= -6.94% p5= -6.97% p1= -6.99% | P(gap<=-1%)= 66.7% P(<=-3%)= 54.3% P(<=-5%)= 42.4% min=-7.0%
+  2021                   n=   753 mean= -2.42% med= -1.56% p10= -6.90% p5= -6.95% p1= -6.99% | P(gap<=-1%)= 55.4% P(<=-3%)= 40.1% P(<=-5%)= 30.9% min=-7.0%
+  2022                   n=  2549 mean= -2.32% med= -2.00% p10= -6.88% p5= -6.94% p1= -6.99% | P(gap<=-1%)= 57.3% P(<=-3%)= 43.2% P(<=-5%)= 29.5% min=-7.0%
+  2023                   n=   536 mean= -0.84% med= -0.13% p10= -3.96% p5= -5.48% p1= -6.93% | P(gap<=-1%)= 36.4% P(<=-3%)= 16.4% P(<=-5%)=  6.9% min=-7.0%
+  2024                   n=   299 mean= -0.87% med= -0.11% p10= -5.78% p5= -6.80% p1= -6.98% | P(gap<=-1%)= 33.1% P(<=-3%)= 16.1% P(<=-5%)= 11.0% min=-7.0%
+  2025                   n=   650 mean= -2.31% med= -2.07% p10= -6.96% p5= -6.98% p1= -7.00% | P(gap<=-1%)= 56.2% P(<=-3%)= 45.8% P(<=-5%)= 42.2% min=-7.0%
+  2026                   n=   353 mean= -0.72% med=  0.00% p10= -6.84% p5= -6.94% p1= -6.99% | P(gap<=-1%)= 37.4% P(<=-3%)= 21.0% P(<=-5%)= 13.3% min=-7.0%
+  2022 Q2-Q4             n=  2102 mean= -2.09% med= -1.61% p10= -6.85% p5= -6.93% p1= -6.99% | P(gap<=-1%)= 54.5% P(<=-3%)= 40.3% P(<=-5%)= 26.5% min=-7.0%
+  2023-2026 calm         n=  1838 mean= -1.34% med= -0.49% p10= -6.90% p5= -6.96% p1= -6.99% | P(gap<=-1%)= 43.0% P(<=-3%)= 27.6% P(<=-5%)= 21.3% min=-7.0%
+  2020-03 only           n=   136 mean= -3.51% med= -4.39% p10= -6.93% p5= -6.96% p1= -6.98% | P(gap<=-1%)= 70.6% P(<=-3%)= 58.1% P(<=-5%)= 45.6% min=-7.0%
+
+=== Stop gap-through. Entry at open of day 0 (liquid HOSE), stop S=open0*(1-x); horizon 10 sessions; first trigger
+-- period all: entries (1/3 subsample) 63054
+   intraday stop 3%: triggers= 38605 (61.2% of entries) gapped-through(exit open < stop)=  8.7% | mean excess loss | gapped = 1.60pp of entry (median 0.92, p95 4.91) | mean excess over ALL triggers = 0.14pp
+   intraday stop 5%: triggers= 27632 (43.8% of entries) gapped-through(exit open < stop)= 11.4% | mean excess loss | gapped = 1.73pp of entry (median 1.24, p95 5.16) | mean excess over ALL triggers = 0.20pp
+   intraday stop 7%: triggers= 19444 (30.8% of entries) gapped-through(exit open < stop)= 16.7% | mean excess loss | gapped = 2.13pp of entry (median 1.53, p95 5.94) | mean excess over ALL triggers = 0.36pp
+   close    stop 3%: triggers= 30617 (48.6% of entries) gapped-through(exit open < stop)= 85.2% | mean excess loss | gapped = 2.55pp of entry (median 1.69, p95 8.30) | mean excess over ALL triggers = 2.06pp | mean realised exit loss 5.06% (stop 3%) p95 10.8% p99 14.1%
+   close    stop 5%: triggers= 21334 (33.8% of entries) gapped-through(exit open < stop)= 84.9% | mean excess loss | gapped = 2.86pp of entry (median 1.98, p95 8.64) | mean excess over ALL triggers = 2.30pp | mean realised exit loss 7.30% (stop 5%) p95 13.3% p99 16.1%
+   close    stop 7%: triggers= 14770 (23.4% of entries) gapped-through(exit open < stop)= 85.2% | mean excess loss | gapped = 3.25pp of entry (median 2.34, p95 9.46) | mean excess over ALL triggers = 2.62pp | mean realised exit loss 9.62% (stop 7%) p95 16.1% p99 18.7%
+-- period 2022 Q2-Q4: entries (1/3 subsample) 7429
+   intraday stop 3%: triggers=  5877 (79.1% of entries) gapped-through(exit open < stop)= 12.1% | mean excess loss | gapped = 1.76pp of entry (median 1.23, p95 4.94) | mean excess over ALL triggers = 0.21pp
+   intraday stop 5%: triggers=  5078 (68.4% of entries) gapped-through(exit open < stop)= 15.4% | mean excess loss | gapped = 1.83pp of entry (median 1.39, p95 5.25) | mean excess over ALL triggers = 0.28pp
+   intraday stop 7%: triggers=  4326 (58.2% of entries) gapped-through(exit open < stop)= 21.8% | mean excess loss | gapped = 2.12pp of entry (median 1.67, p95 5.91) | mean excess over ALL triggers = 0.46pp
+   close    stop 3%: triggers=  5075 (68.3% of entries) gapped-through(exit open < stop)= 88.7% | mean excess loss | gapped = 3.59pp of entry (median 2.88, p95 9.69) | mean excess over ALL triggers = 3.09pp | mean realised exit loss 6.09% (stop 3%) p95 12.4% p99 14.6%
+   close    stop 5%: triggers=  4350 (58.6% of entries) gapped-through(exit open < stop)= 87.0% | mean excess loss | gapped = 3.72pp of entry (median 2.94, p95 9.61) | mean excess over ALL triggers = 3.11pp | mean realised exit loss 8.11% (stop 5%) p95 14.4% p99 16.6%
+   close    stop 7%: triggers=  3594 (48.4% of entries) gapped-through(exit open < stop)= 87.4% | mean excess loss | gapped = 4.05pp of entry (median 3.31, p95 10.28) | mean excess over ALL triggers = 3.41pp | mean realised exit loss 10.41% (stop 7%) p95 17.1% p99 19.0%
+-- period 2023-2026 calm: entries (1/3 subsample) 38465
+   intraday stop 3%: triggers= 22292 (58.0% of entries) gapped-through(exit open < stop)=  6.9% | mean excess loss | gapped = 1.38pp of entry (median 0.68, p95 4.64) | mean excess over ALL triggers = 0.10pp
+   intraday stop 5%: triggers= 14959 (38.9% of entries) gapped-through(exit open < stop)=  8.7% | mean excess loss | gapped = 1.59pp of entry (median 1.05, p95 5.19) | mean excess over ALL triggers = 0.14pp
+   intraday stop 7%: triggers=  9682 (25.2% of entries) gapped-through(exit open < stop)= 12.9% | mean excess loss | gapped = 2.07pp of entry (median 1.42, p95 5.89) | mean excess over ALL triggers = 0.27pp
+   close    stop 3%: triggers= 17661 (45.9% of entries) gapped-through(exit open < stop)= 83.4% | mean excess loss | gapped = 2.07pp of entry (median 1.35, p95 6.73) | mean excess over ALL triggers = 1.61pp | mean realised exit loss 4.61% (stop 3%) p95 9.2% p99 13.4%
+   close    stop 5%: triggers= 11422 (29.7% of entries) gapped-through(exit open < stop)= 82.9% | mean excess loss | gapped = 2.34pp of entry (median 1.55, p95 7.66) | mean excess over ALL triggers = 1.80pp | mean realised exit loss 6.80% (stop 5%) p95 12.2% p99 15.1%
+   close    stop 7%: triggers=  7166 (18.6% of entries) gapped-through(exit open < stop)= 82.8% | mean excess loss | gapped = 2.64pp of entry (median 1.84, p95 7.98) | mean excess over ALL triggers = 2.02pp | mean realised exit loss 9.02% (stop 7%) p95 14.6% p99 18.0%
+-- period covid(2020-01..06): entries (1/3 subsample) 1354
+   intraday stop 3%: triggers=   915 (67.6% of entries) gapped-through(exit open < stop)= 26.8% | mean excess loss | gapped = 2.21pp of entry (median 1.71, p95 5.23) | mean excess over ALL triggers = 0.59pp
+   intraday stop 5%: triggers=   705 (52.1% of entries) gapped-through(exit open < stop)= 32.5% | mean excess loss | gapped = 1.97pp of entry (median 1.86, p95 4.82) | mean excess over ALL triggers = 0.64pp
+   intraday stop 7%: triggers=   535 (39.5% of entries) gapped-through(exit open < stop)= 39.4% | mean excess loss | gapped = 2.16pp of entry (median 1.63, p95 5.53) | mean excess over ALL triggers = 0.85pp
+   close    stop 3%: triggers=   739 (54.6% of entries) gapped-through(exit open < stop)= 83.9% | mean excess loss | gapped = 4.17pp of entry (median 3.25, p95 10.55) | mean excess over ALL triggers = 3.34pp | mean realised exit loss 6.34% (stop 3%) p95 13.4% p99 15.2%
+   close    stop 5%: triggers=   573 (42.3% of entries) gapped-through(exit open < stop)= 81.5% | mean excess loss | gapped = 4.28pp of entry (median 3.80, p95 9.82) | mean excess over ALL triggers = 3.28pp | mean realised exit loss 8.28% (stop 5%) p95 14.6% p99 16.6%
+   close    stop 7%: triggers=   410 (30.3% of entries) gapped-through(exit open < stop)= 81.2% | mean excess loss | gapped = 4.57pp of entry (median 4.00, p95 10.94) | mean excess over ALL triggers = 3.52pp | mean realised exit loss 10.52% (stop 7%) p95 17.6% p99 18.9%
