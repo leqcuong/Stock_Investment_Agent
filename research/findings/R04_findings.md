@@ -192,3 +192,102 @@ Public products (feature ideas only; no content copied): 24HMoney signal screene
 | S10 | Vietnam OSS repos: `vietphan98/soibot`, `tosanoob/stock-screener`, `toreleon/Azoth`, `nguyentobinh12x5/QuantVn-WalkForward`, `phamdinhkhanh/vnquant`, `thinh-vu/vnstock` (GitHub pages/API) | OSS (sub-agent) | 2026-11-07 |
 | S11 | `vnstock_quant.backtest` docs `https://vnstocks.com/docs/vnstock_quant/backtest/gioi-thieu` | official docs (sub-agent) | 2026-11-07 |
 | S12 | Public product pages: 24hmoney.vn, simplize.vn, fireant.vn, finance.vietstock.vn, cafef.vn, stockbiz.vn, TradingView ratings help, vietcap.com.vn, widata.vn | product pages (sub-agent) | 2026-11-07 |
+
+## Addendum A — Re-check against an external resource list and a local Qlib run (2026-11-20)
+
+Trigger: the owner collected `temp_file/stock_trading_resources_vietnam_ai_scanner.md` (compiled 2026-11-19) and a Qlib Colab notebook. Both were checked against this file, ADR-001/ADR-002 and R08. **Outcome: the R04 recommendation (Option A, G2 not triggered) is unchanged.** Two facts are refined and one resource link is stale.
+
+**Facts re-checked on 2026-11-20 (Observed unless noted)**
+
+| Claim | Result | Evidence |
+| --- | --- | --- |
+| pyqlib 0.9.7 is the newest release and has wheels for CPython 3.8–3.12 only | **Confirmed.** `requires_python >=3.8`; no cp313 wheel and no later PyPI release | PyPI JSON `pypi.org/pypi/pyqlib/json` |
+| "v0.9.8" exists | **Refined.** R04 §3 called it a git tag. It is a **GitHub release published 2026-10-08**, still not on PyPI | GitHub API `repos/microsoft/qlib/releases/latest` |
+| Vnstock updated licence is effective 30 Nov 2026; Community is for personal, study and research use | **Confirmed.** Published 10/11/2026, applies from 30/11/2026. The resource's wording is correct but understates the licence: it is proprietary, with build expiry and a remote policy (R02 Q1, `docs/data_capabilities.md`) | `vnstocks.com/policies/license` (redirected from `/onboard/giay-phep-su-dung`) |
+| `github.com/thinh-vu/vnstock` is a starting point for the library | **Stale.** `LICENSE.md` says the repository records an earlier stage and **no longer contains the current product's source**; generation 5+ ships prebuilt packages; new code projects live under `github.com/vnstock-hq`. GitHub's licence API returns NOASSERTION | `raw.githubusercontent.com/thinh-vu/vnstock/main/LICENSE.md` |
+| FinRL-Trading (resource item 8) | Apache-2.0, last push 2026-09-18. No change; RL stays out of scope until baselines exist | GitHub API |
+
+**Resource list versus project decisions**
+
+| Resource suggestion | Project decision | Action |
+| --- | --- | --- |
+| Start with Qlib (step 1) | Qlib is not a runtime dependency (ADR-002). Reading it for ideas (Alpha158 expressions, `.bin` layout) is fine | None; keep as learning material |
+| TA-Lib for features | Runtime indicators are about 100 lines of pandas per ticker; TA-Lib is a dev-time test oracle only | None |
+| VectorBT or Backtesting.py for backtests | Rejected: vectorbt Commons Clause and close-fill default; backtesting.py AGPL and single-asset (R04 §4.2). The resource's own licence caution agrees | None |
+| "Licensed financial datasets" for fundamentals | Breaks the free-first gate; mark `PAID/OPTIONAL` (R07) | None |
+| Vnstock for Vietnamese data | Matches ADR-001 (optional, isolated, non-blocking) | None |
+| Vietnam considerations (survivorship, point-in-time, purge, costs, no auto-trading) | Already specified in R02, R08, R09, R10 | None |
+
+**Local run of the Qlib notebook (Observed, Python 3.10.11, pyqlib 0.9.7, synthetic data only)**
+
+The notebook was made runnable outside Colab (`temp_file/`, see its README) and executed end to end: CSV → `dump_bin.py` v0.9.7 → Qlib expressions → purged split → LightGBM → rank metrics → 6 exports. This confirms Qlib is **usable as an isolated research sandbox in a separate Python 3.10 environment**, not as part of the project's Python 3.13 stack. The synthetic result (best iteration 1, mean daily Rank IC 0.0036, Precision@5 0.49) is what a no-signal control should give; it says nothing about Vietnamese data.
+
+**Where the notebook differs from the project contracts (so its numbers must never feed A-checks)**
+
+1. **Label:** raw `close[t+5] / open[t+1] − 1`. R08 label spec v1 is next open to open at t+11, cost-proxy net, regressed on a per-date centred midrank.
+2. **Label NaN dropping:** `dropna(subset=forward_return)` is the survivor-style selection on future tradability that §4.1 above (Inferred) and handoff §9.3 prohibit. On synthetic data it drops only the last 5 dates (120 rows), so the bias is invisible here but would appear with thin or suspended stocks.
+3. **Liquidity feature:** `turnover_20 = Mean($close * $volume, 20)` uses adjusted close times volume. R08 §4.1 (via R06) says this is not a substitute for matched turnover. The floor is 0 (off) by default.
+4. **Calendar and rules:** synthetic dates use a business-day calendar and `region="us"`; neither is Vietnamese. Acceptable for features only, not for any execution or backtest result.
+5. **Validation:** one global-date purged split (60/20/20) versus R08's six 126-session blocks plus a sealed 378-session holdout. The notebook's own assertions on the purge gap are correct for its 5-day label.
+
+**Open (not done):** exporting the project's SQLite prices to the notebook's CSV schema for a real-data trial. The data are adjusted-only (R04 §5), so `ADJUSTED_PRICES_CONFIRMED=True` would need explicit evidence first; ask the owner before doing it.
+
+Sources added: PyPI JSON for pyqlib; GitHub API for `microsoft/qlib` and `AI4Finance-Foundation/FinRL-Trading`; `vnstocks.com/policies/license`; `thinh-vu/vnstock` `LICENSE.md` (all accessed 2026-11-20).
+
+## Addendum B — Retrospective feasibility run of the Qlib/LightGBM notebook on project data (2026-11-20)
+
+**Label: retrospective feasibility on provider-adjusted prices; not point-in-time, not net of costs, not evidence for the acceptance checks.** The owner approved running the notebook on `data/market_daily.sqlite` after Addendum A. Method (Observed; the CSV exporter and the Colab-derived notebook used for this run were deleted on 2026-12-02 and replaced by `notebooks/qlib_local_scanner.ipynb`, which reads the database directly and uses the R08 label): an exporter wrote 1,574 symbols (146 delisted included; 3-character tickers only), dropping 42,465 incoherent bars and 763,942 zero-volume bars; the notebook ran with `QLIB_ADJUSTED_CONFIRMED=1` (an owner decision, **not** a verification of the adjustment) and a point-in-time liquidity floor of 1e7 (thousand VND x shares, about 10 bn VND, adjusted-close proxy). Python 3.10, pyqlib 0.9.7, LightGBM 4.7.0. Single purged split: train 2020-01-02 to 2024-01-26, validation 2024-02-05 to 2025-06-17, holdout 2025-06-25 to 2026-11-05 (337 scored days, about 158 names per day).
+
+| Holdout result (gross, overlapping 5-session label open t+1 to close t+5) | Mean per cohort | Excess vs universe mean | Newey-West t |
+| --- | --- | --- | --- |
+| Universe mean (equal weight) | -0.20% | n/a | n/a |
+| LightGBM top 5 | -0.07% | +0.13% | 0.38 |
+| Momentum-only top 5 (`ret_20`) | -0.43% | -0.23% | -0.48 |
+| `R06-RS20-SMA20-v1` rule, top 5 | -0.42% | -0.22% | -0.45 |
+
+ML mean daily Rank IC 0.020; `ret_20` alone -0.030; ML Precision@5 0.468.
+
+**Reading (Inferred):** no strategy is distinguishable from zero. LightGBM early-stopped at iteration 2, so it found almost no learnable structure in these 14 features, and its latest watchlist contains tied scores (the ordering among ties is arbitrary, so that watchlist is not informative). The frozen rule shows slightly negative excess over this one 17-month window, with a negative short-horizon momentum IC (a reversal-leaning window); this is one regime and one split, not a refutation of R06's hypothesis, but it gives no support for acting on the scanner's candidates. **No change to the R04 recommendation or ADR-002.**
+
+**Caveats that could change the numbers:** 985,227 of 2.44 M panel rows have no label because the t+5 bar is missing or was dropped as zero-volume (the label NaN-dropping bias of §4.1, now measured as large); the universe mean of -0.2% per 5 sessions while the index rose is explained in the follow-up below (not a data bug); one holdout, no walk-forward, no costs, no price-limit handling, adjusted-only prices (R04 §5), and unverified adjustment quality (42k incoherent bars were dropped).
+
+**Next experiments (not done):** R08 label spec v1 (open t+1 to open t+11, cost-proxy net, per-date centred midrank) with the splitter of ADR-002; an investigation of the negative universe mean; a walk-forward comparison against the same rule baseline.
+
+**Follow-up: why the holdout universe mean is negative (Observed 2026-11-20; scripts in `research/notes/R04_evidence/`).** Reproduced from the exported bars with the same liquidity gate: label mean -0.16% (per-date mean -0.20%).
+
+| Holdout 2025-06-25 to 2026-10-29, liquid names | Mean | Same quantity for VNINDEX |
+| --- | --- | --- |
+| Label open t+1 to close t+5 | -0.16% | +0.20% |
+| Open t+1 to open t+6 | +0.02% | n/a |
+| Close t to close t+5 | +0.01% | +0.39% |
+| One-day overnight gap (open / previous close) | +0.18% | +0.19% |
+| One-day intraday (close / open) | -0.16% | -0.11% |
+
+1. **The label buys at the open, which captures only the weak intraday leg.** Since 2023 the average liquid stock gains overnight (gap +0.09% to +0.24% per year) and loses intraday (-0.08% to -0.13% per year), and so does VNINDEX. In 2020-2021 intraday was positive (+0.18% to +0.19%) and in the 2020-02 to 2024-01 training window the label mean was +0.17%. The split is regime-dependent, so absolute label levels are not stable across the train and holdout windows.
+2. **"The index rose" is not "the typical stock rose".** VNINDEX gained 28.5% over the holdout, but the equal-weight liquid names compounded -1.1% (close to close). The cap-weighted index reflects a few mega-caps; our universe is equal-weight about 160 names a day.
+3. **The open price is consistent, not a feed artefact.** For 20 sampled liquid names (5,415 days since 2025-09), the daily open equals the first 1-minute bar's open on 100% of days (first bar at 09:15 on 4,753 days) and the daily close equals the last 1-minute close on 100%. About 28% of name-days have open equal to the previous close, stable at 23% to 31% in every year; whether that is a genuine opening-auction fact or a provider fill is **Unknown** (not resolved from our data).
+4. **Label coverage is not the cause:** 99.3% of gated holdout name-days have a label.
+
+**Consequence (Inferred):** the intraday offset is common to every name, so the *excess versus universe* comparisons in the table above remain valid, but absolute label means do not transfer between regimes, and the notebook's open-to-close label is the wrong construct for a plan that enters at the open and exits at an open. R08's open t+1 to open t+11 label removes the close-exit leg; adopt it for the next experiment. The ML and rule conclusions of Addendum B are unchanged.
+
+## Addendum C — Qlib + LightGBM re-run with the R08 label and purged walk-forward (2026-12-02)
+
+**Label: retrospective feasibility on provider-adjusted prices; gross of costs; not point-in-time; a first look, not a validated edge.** New code: `notebooks/qlib_local_scanner.ipynb` + `scripts/scan/qlib_pipeline.py` (tests: `tests/test_qlib_pipeline.py`, including a Qlib read-back of the `.bin` files we write). Differences from Addendum B: label = open t+1 to open t+11 (R08 v1, ten sessions held), target = per-date centred rank, 21 Qlib-expression features + two VNINDEX features, four whole-date walk-forward folds (126 sessions each) with purging by label end (asserted), and a sealed 252-session holdout scored once. Hyperparameters were fixed before the run and not changed afterwards. Python 3.10, pyqlib 0.9.7, LightGBM 4.7.0, 1,684 symbols (238 delisted in the universe), about 146 eligible names per day (median 20-session turnover proxy of at least 10 bn VND).
+
+| Mean 10-session label (gross), top 5 per day | Development, 504 days (4 folds) | Sealed holdout 2025-10-31 to 2026-11-05, 241 days |
+| --- | --- | --- |
+| Equal-weight eligible universe | +0.70% | -0.49% |
+| LightGBM top 5: excess / Newey-West t | **+1.45% / 4.2** | **+0.67% / 1.5** |
+| Momentum-only top 5: excess / t | +1.02% / 1.7 | -0.49% / -0.6 |
+| `R06-RS20-SMA20-v1` rule top 5: excess / t | +1.00% / 1.7 | -0.54% / -0.6 |
+| Mean daily Rank IC: model / `ret_20` | +0.070 / -0.011 | +0.075 / -0.029 |
+
+Per-fold model Rank IC: 0.085, 0.059, 0.102, 0.034 (always positive).
+
+**Reading (Inferred):**
+- Unlike Addendum B (raw 5-day open-to-close label, early stop at iteration 2, Rank IC 0.02), the rank target with the 10-session open-to-open label gives a consistently positive Rank IC of about 0.07 in every fold and in the holdout. The likely reason is that centring ranks per date removes the outlier-dominated raw-return target and the regime-dependent intraday leg (follow-up in Addendum B).
+- **Controls passed:** the model is not a liquidity or size proxy. Its score correlates -0.01 with turnover rank per date; a top-turnover picker earns about 0 excess in development and negative excess in the holdout.
+- **The holdout excess is not statistically distinguishable from zero** (t = 1.5, 241 overlapping days). The development t of 4.2 is stronger but reuses the same fixed design that the holdout then supports only weakly. The RS20 rule shows no support in the holdout (negative excess).
+- **Not yet shown:** that this survives costs. With an *unverified* 0.4% round-trip proxy the holdout excess would be about +0.27%; real fees and tax are an open item (R03). Also not modelled: price-limit locks, T+2, lot sizes, fill probability at the open, and top-5 concentration. Adjusted prices are unverified, so a leak or artefact from adjustment cannot be excluded.
+
+**Decision impact:** none on ADR-002 or the build-vs-adopt choice (Qlib is used here only as a sandbox for features and data layout). The result justifies one more experiment, not any trading use: repeat with rolling folds and a cost sensitivity, then check against the R09 execution policy before any plan is shown as actionable.

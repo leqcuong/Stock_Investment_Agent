@@ -1,0 +1,26 @@
+import sqlite3, pandas as pd, numpy as np
+pd.set_option("display.width",200)
+i=sqlite3.connect(r"file:D:\AI\VN_Stock_Scanner\data\intraday_1m.sqlite?mode=ro",uri=True)
+d=sqlite3.connect(r"file:D:\AI\VN_Stock_Scanner\data\market_daily.sqlite?mode=ro",uri=True)
+print(i.execute("select ts,datetime(ts,'unixepoch'),open,close,volume from bars_1m where symbol='FPT' order by ts desc limit 2").fetchall())
+syms=["FPT","HPG","VCB","SSI","MWG","VND","SHB","STB","TCB","VPB","HDC","NKG","DPG","TCH","CEO","SZC","KOS","VPI","AAS","NVB"]
+out=[]
+for s in syms:
+    m=pd.read_sql_query("select ts,open,high,low,close,volume from bars_1m where symbol=? and ts>=strftime('%s','2025-09-01')",i,params=[s])
+    m["t"]=pd.to_datetime(m.ts,unit="s",utc=True).dt.tz_convert("Asia/Ho_Chi_Minh")
+    m["d"]=m.t.dt.strftime("%Y-%m-%d")
+    first=m.sort_values("t").groupby("d").first()
+    last=m.sort_values("t").groupby("d").last()
+    day=pd.read_sql_query("select d,open,close from daily_bars where symbol=? and d>='2025-09-01'",d,params=[s]).set_index("d")
+    x=day.join(first[["open","t"]].rename(columns={"open":"m_open","t":"first_t"})).join(last[["close"]].rename(columns={"close":"m_close"})).dropna()
+    prev=day.close.shift(1).reindex(x.index)
+    x["open_eq_prev"]=np.isclose(x.open,prev); x["m_open_eq_open"]=np.isclose(x.open,x.m_open,rtol=1e-3)
+    x["first_hhmm"]=x.first_t.dt.strftime("%H:%M")
+    out.append(x.assign(symbol=s))
+a=pd.concat(out)
+print("days compared",len(a))
+print("daily open ~= first 1m bar open:",f"{a.m_open_eq_open.mean():.1%}")
+print("daily open == prev close:",f"{a.open_eq_prev.mean():.1%}","| first 1m open == prev close:",f"{np.isclose(a.m_open, a.groupby('symbol').close.shift(1)).mean():.1%}")
+print("first 1m bar time (top):",a.first_hhmm.value_counts().head(4).to_dict())
+print("daily close ~= last 1m close:",f"{np.isclose(a.close,a.m_close,rtol=1e-3).mean():.1%}")
+print(a[~a.m_open_eq_open].head(8)[["symbol","open","m_open","close","first_hhmm"]])
