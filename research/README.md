@@ -2,7 +2,7 @@
 
 **Source requirement:** [../requirement/AI_Stock_Scanner_Agent_Handoff.md](../requirement/AI_Stock_Scanner_Agent_Handoff.md) (v1.0, 5 Nov 2026) — referred to below as *the handoff*; `§n` = handoff section n.
 **Purpose:** Before any P0–P6 code is written, research agents find the best-supported way to meet each part of the handoff, using primary documentation, academic/practitioner literature, and existing open-source work.
-**Status:** Findings written for R02–R11; R01 descoped by the owner (2026-12-13). Next: Tech Lead synthesis and gates G1–G3 (§4).
+**Status:** Findings written for R02–R11; R01 descoped by the owner (2026-12-13). Tech Lead synthesis drafted 2026-12-13: [docs/synthesis/SYNTHESIS.md](../docs/synthesis/SYNTHESIS.md) and ADR-003 to ADR-011 (all Proposed); awaiting owner decisions on gates G1–G3 (§4).
 
 ## 1. Where this fits in the delivery pipeline
 
