@@ -7,3 +7,5 @@ account:
   cash_vnd: null
 alerts:
   channel: inbox         # local inbox and daily digest; no external channel is configured
+vnstock:
+  python: null           # null: ~/.venv/Scripts/python.exe (the separate vnstock environment, run as a subprocess)

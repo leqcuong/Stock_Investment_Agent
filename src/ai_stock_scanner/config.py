@@ -30,6 +30,14 @@ class Account(_Strict):
     cash_vnd: int | None = Field(default=None, ge=0)
 
 
+class Vnstock(_Strict):
+    """The vnstock environment is separate from this app's (ADR-005): it is only ever run as a subprocess."""
+    python: Path | None = None     # None: the standard location ~/.venv/Scripts/python.exe
+
+    def resolved_python(self) -> Path:
+        return self.python or Path.home() / ".venv" / "Scripts" / "python.exe"
+
+
 class Alerts(_Strict):
     channel: Literal["inbox"] = "inbox"                    # no external channel until the owner picks one
 
@@ -41,6 +49,7 @@ class Settings(BaseSettings):
     data_dir: Path = Path("data")
     account: Account = Account()
     alerts: Alerts = Alerts()
+    vnstock: Vnstock = Vnstock()
 
     @classmethod
     def settings_customise_sources(cls, settings_cls, init_settings: PydanticBaseSettingsSource,

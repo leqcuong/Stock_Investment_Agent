@@ -11,6 +11,7 @@ dependencies = [
   "pydantic>=2.7",
   "pydantic-settings>=2.3",
   "pyyaml>=6",
+  "tzdata>=2024.1",        # Windows has no IANA time-zone database; the exchange runs on Asia/Ho_Chi_Minh
 ]
 
 [project.scripts]
