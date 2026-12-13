@@ -79,7 +79,7 @@ class TestSessionRules(unittest.TestCase):
 
 class TestFreshness(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(self.tmp.cleanup)
         self.db = Path(self.tmp.name) / "crawl.sqlite"
 
@@ -135,7 +135,7 @@ class TestCalendar(unittest.TestCase):
         self.assertEqual(cal.derive_rows(set(), {}, D(2026, 12, 11)), [])
 
     def test_sync_is_idempotent_resolves_unconfirmed_and_reports_conflicts(self):
-        with tempfile.TemporaryDirectory() as t:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as t:
             crawl = Path(t) / "c.sqlite"
             make_crawl_db(crawl, ["2026-12-09", "2026-12-10"])
             scanner = init_database(Path(t) / "s.sqlite", SCANNER_MIGRATIONS, db_kind="scanner", data_mode="fixture")
@@ -168,7 +168,7 @@ class TestRefreshRun(unittest.TestCase):
     NOW = at(2026, 12, 14, 16)           # Monday after the close: the expected session is 2026-12-14
 
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(self.tmp.cleanup)
         self.settings = Settings(data_dir=Path(self.tmp.name))
         days = list(weekdays(D(2026, 12, 1), D(2026, 12, 11)))

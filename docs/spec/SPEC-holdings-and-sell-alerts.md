@@ -98,3 +98,22 @@ S2 and S3 precede S4: sell protection before new buy ideas.
 - Prices are adjusted-only; settlement, sale tax and corporate-action handling carry unknowns (SYNTHESIS §7). P&L is an estimate.
 - End-of-day alerts cannot protect against an intraday crash or a floor lock.
 - Still open: equity, alert channel, backup destination, `vnstock status` check, corporate-action crawl permission.
+
+## 9. Implementation notes (kept current as slices land)
+
+### S0 and S1 (committed)
+Foundation, settings, SQLite schema, demo; data refresh with a blocked-run path. Live refresh is blocked while the installed vnstock 5.2.1 is rejected by the licence server (owner decision pending: upgrade to generation 6, register, or another source).
+
+### S2 holdings and monitor (delivered)
+Commands: `ai-scanner trade add|void|import|list`, `plan`, `broker`, `holdings`. Records live in `app_state.sqlite` (append-only: a mistake is voided, a plan is superseded). The monitor reads only and writes nothing; S3 persists transitions as alert events.
+
+Assumptions to confirm or change:
+1. **FIFO**: a sell consumes the oldest lots first. Brokers may differ; the broker snapshot is the check.
+2. **First sellable open = third session after the trade session** (R09 R-SET-1; verified against the research's worked example). Sellable at the next open is `min(ledger, broker)` when a fresh broker snapshot exists; a snapshot older than your last trade or more than 5 sessions old is not used.
+3. **Fees and tax are only what you enter.** A missing value is treated as 0 and flagged, so P&L is shown as gross. No tax rate is hard-coded because the primary legal text is not yet verified (SYNTHESIS §7).
+4. **Corporate actions on holdings (bonus shares, splits, rights) are not modelled.** A quantity mismatch with the broker snapshot raises `RECONCILIATION_GAP`.
+5. **Marks use the newest vendor bar** (adjusted-only, thousand VND, unverified against raw). The latest bar equals the raw close at retrieval, but this stays an estimate.
+6. **New state `HOLD`** (a held position with no trigger) is added to the handoff 10.1 words; to be merged into the handoff with the other proposed edits.
+7. **Time exit:** the exit executes at the open of the Nth session after the entry session (N = 10, plan-overridable); the alert state appears on the close of the session before. Counting uses the observed-bars calendar; days beyond its coverage are flagged `SESSION_DATES_UNCONFIRMED`.
+8. **EXPERIMENTAL rules** (trailing stop = highest close since entry minus 3 x ATR14 once the high is at least entry + 1R; target = entry + 2R when the plan names none) are configurable under `sell_rules` and listed as fired in every report.
+9. One position per name (ADR-009 R-POS-1); a stop at or above the average cost is refused when saving a plan.

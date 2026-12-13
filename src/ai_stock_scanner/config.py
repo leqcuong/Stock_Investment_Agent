@@ -38,6 +38,17 @@ class Vnstock(_Strict):
         return self.python or Path.home() / ".venv" / "Scripts" / "python.exe"
 
 
+class SellRules(_Strict):
+    """Holding-monitor rules. EXPERIMENTAL: no research track validated the trailing or target values
+    (owner decision 2026-12-13: ship editable defaults, flagged, until the ADR-009 simulator tests them)."""
+    time_exit_sessions: int = Field(default=10, ge=2)          # exit order executes at the open N sessions after entry
+    trail_atr_multiple: float = Field(default=3.0, gt=0)        # trailing stop = highest close since entry - N x ATR14
+    trail_activation_r: float = Field(default=1.0, ge=0)        # trailing starts once the highest close is >= entry + this x R
+    target_r_multiple: float | None = Field(default=2.0, gt=0)  # target when the plan names none; None switches it off
+    atr_period: int = Field(default=14, ge=2)
+    stale_broker_sessions: int = Field(default=5, ge=1)         # a broker snapshot older than this is not used to cap sellable
+
+
 class Alerts(_Strict):
     channel: Literal["inbox"] = "inbox"                    # no external channel until the owner picks one
 
@@ -50,6 +61,7 @@ class Settings(BaseSettings):
     account: Account = Account()
     alerts: Alerts = Alerts()
     vnstock: Vnstock = Vnstock()
+    sell_rules: SellRules = SellRules()
 
     @classmethod
     def settings_customise_sources(cls, settings_cls, init_settings: PydanticBaseSettingsSource,

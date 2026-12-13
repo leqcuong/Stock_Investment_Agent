@@ -10,6 +10,10 @@ from pathlib import Path
 from ai_stock_scanner import __version__
 from ai_stock_scanner.config import ROOT, ConfigError, load_settings
 from ai_stock_scanner.demo import render, run_demo
+from ai_stock_scanner.holdings import commands as hc
+from ai_stock_scanner.holdings.ledger import replay
+from ai_stock_scanner.holdings.monitor import monitor_holdings
+from ai_stock_scanner.holdings.report import render_report
 from ai_stock_scanner.ingest.calendar_sync import sync_calendar
 from ai_stock_scanner.ingest.refresh import CRAWL_DELAY_S, refresh
 from ai_stock_scanner.ingest.sessions import closed_dates, freshness_report, render_freshness
@@ -75,6 +79,81 @@ def cmd_refresh(args) -> int:
     return 0 if r.status in ("completed", "already_completed") else 1
 
 
+def _app_db(settings):
+    return init_database(settings.app_state_db, APP_STATE_MIGRATIONS, db_kind="app_state", data_mode="real")
+
+
+def _symbols(settings):
+    """Known tickers from the crawl cache (None if it is not there), for typo protection."""
+    if not settings.crawl_db.exists():
+        return None
+    from ai_stock_scanner.storage.db import connect
+    c = connect(settings.crawl_db, readonly=True)
+    try:
+        return {r[0] for r in c.execute("SELECT symbol FROM symbols")} or None
+    finally:
+        c.close()
+
+
+def cmd_holdings(args) -> int:
+    settings = load_settings(args.config)
+    print(render_report(monitor_holdings(settings, _now())))
+    return 0
+
+
+def cmd_trade(args) -> int:
+    settings = load_settings(args.config)
+    app = _app_db(settings)
+    try:
+        common = dict(known_symbols=_symbols(settings), closed_dates=closed_dates(settings.scanner_db))
+        if args.action == "add":
+            tid = hc.add_trade(app, ticker=args.ticker, side=args.side, trade_date=args.date, quantity=args.qty,
+                               price_vnd=args.price, fee_vnd=args.fee, tax_vnd=args.tax, note=args.note,
+                               allow_unknown_ticker=args.allow_unknown, **common)
+            print(f"recorded trade {tid}")
+        elif args.action == "void":
+            hc.void_trade(app, args.trade_id, args.reason)
+            print(f"voided trade {args.trade_id}")
+        elif args.action == "import":
+            r = hc.import_trades_csv(app, args.file, dry_run=args.dry_run, allow_duplicates=args.allow_duplicates,
+                                     allow_unknown_ticker=args.allow_unknown, **common)
+            print(f"{'checked' if r.dry_run else 'imported'} {r.rows} rows" + (" (dry run, nothing written)" if r.dry_run else ""))
+        else:                                                  # list
+            voided = {r[0] for r in app.execute("SELECT trade_id FROM trade_void")}
+            for t in hc.load_trades(app, include_voided=True):
+                print(f"{t.trade_id:>4} {t.trade_date} {t.side:<4} {t.ticker:<6} {t.quantity:>8,} @ {t.price_vnd:>9,}"
+                      f"  fee {t.fee_vnd if t.fee_vnd is not None else '-'}  tax {t.tax_vnd if t.tax_vnd is not None else '-'}"
+                      + ("   VOIDED" if t.trade_id in voided else ""))
+    finally:
+        app.close()
+    return 0
+
+
+def cmd_plan(args) -> int:
+    settings = load_settings(args.config)
+    app = _app_db(settings)
+    try:
+        pos = replay(hc.load_trades(app)).get(args.ticker.upper())
+        avg = pos.avg_cost_vnd if pos and pos.quantity else None
+        pid = hc.set_plan(app, ticker=args.ticker, stop_vnd=args.stop, target_vnd=args.target,
+                          time_exit_sessions=args.time_exit, note=args.note, avg_cost_vnd=avg)
+        print(f"saved plan {pid} for {args.ticker.upper()}" + ("" if avg else " (no open position yet)"))
+    finally:
+        app.close()
+    return 0
+
+
+def cmd_broker(args) -> int:
+    settings = load_settings(args.config)
+    app = _app_db(settings)
+    try:
+        hc.set_broker_position(app, ticker=args.ticker, as_of=args.as_of, quantity=args.qty, sellable_quantity=args.sellable)
+        print(f"recorded broker position for {args.ticker.upper()}")
+    finally:
+        app.close()
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="ai-scanner", description="Local end-of-day scanner (analysis and alerts only).")
     p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
@@ -94,6 +173,47 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--symbols", default="", help="extra comma-separated symbols (indices and watchlist are always included)")
     r.add_argument("--all", action="store_true", help="every live symbol: about 4 hours at the 10 s crawl spacing")
     r.set_defaults(func=cmd_refresh)
+    h = sub.add_parser("holdings", help="status of every open position: P&L, stop, sellable quantity, alerts (read-only)")
+    h.add_argument("--config", type=Path, default=None)
+    h.set_defaults(func=cmd_holdings)
+    t = sub.add_parser("trade", help="record or inspect the fills you actually made (prices in whole VND)")
+    t.add_argument("--config", type=Path, default=None)
+    ts = t.add_subparsers(dest="action", required=True)
+    a = ts.add_parser("add")
+    a.add_argument("--ticker", required=True)
+    a.add_argument("--side", required=True, choices=("buy", "sell", "BUY", "SELL"))
+    a.add_argument("--date", required=True, help="trade session, YYYY-MM-DD")
+    a.add_argument("--qty", required=True)
+    a.add_argument("--price", required=True, help="VND per share, e.g. 25450")
+    a.add_argument("--fee", default=None, help="total fee in VND from the broker confirmation (omit if unknown)")
+    a.add_argument("--tax", default=None, help="sale tax in VND from the confirmation (sells only; omit if unknown)")
+    a.add_argument("--note", default=None)
+    a.add_argument("--allow-unknown", action="store_true", help="accept a ticker missing from the symbol list")
+    v = ts.add_parser("void")
+    v.add_argument("trade_id", type=int)
+    v.add_argument("--reason", required=True)
+    i = ts.add_parser("import", help="CSV with columns date,ticker,side,quantity,price[,fee,tax,note]; all or nothing")
+    i.add_argument("file", type=Path)
+    i.add_argument("--dry-run", action="store_true")
+    i.add_argument("--allow-duplicates", action="store_true")
+    i.add_argument("--allow-unknown", action="store_true")
+    ts.add_parser("list")
+    t.set_defaults(func=cmd_trade)
+    pl = sub.add_parser("plan", help="save the stop (and optional target / time exit) of a position")
+    pl.add_argument("--config", type=Path, default=None)
+    pl.add_argument("--ticker", required=True)
+    pl.add_argument("--stop", required=True, help="VND per share")
+    pl.add_argument("--target", default=None)
+    pl.add_argument("--time-exit", default=None, help="sessions until the time exit (default from config)")
+    pl.add_argument("--note", default=None)
+    pl.set_defaults(func=cmd_plan)
+    b = sub.add_parser("broker", help="record what your broker app shows for a ticker (the live bound on sellable shares)")
+    b.add_argument("--config", type=Path, default=None)
+    b.add_argument("--ticker", required=True)
+    b.add_argument("--as-of", required=True)
+    b.add_argument("--qty", required=True)
+    b.add_argument("--sellable", required=True)
+    b.set_defaults(func=cmd_broker)
     d = sub.add_parser("demo", help="run the labelled synthetic demo (no credentials, no real data)")
     d.add_argument("--dir", default=None, help="demo directory (default: data/demo)")
     d.set_defaults(func=cmd_demo)
@@ -106,6 +226,6 @@ def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
     try:
         return args.func(args)
-    except (ConfigError, MigrationError) as exc:
+    except (ConfigError, MigrationError, hc.CommandError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2

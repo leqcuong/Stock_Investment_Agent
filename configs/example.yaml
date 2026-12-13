@@ -9,3 +9,8 @@ alerts:
   channel: inbox         # local inbox and daily digest; no external channel is configured
 vnstock:
   python: null           # null: ~/.venv/Scripts/python.exe (the separate vnstock environment, run as a subprocess)
+sell_rules:              # EXPERIMENTAL defaults: not validated by any research track
+  time_exit_sessions: 10
+  trail_atr_multiple: 3.0
+  trail_activation_r: 1.0
+  target_r_multiple: 2.0 # used only when a plan names no target

@@ -156,3 +156,49 @@ CREATE TABLE watchlist(ticker TEXT PRIMARY KEY, tags TEXT, note TEXT, created_at
 
 SCANNER_MIGRATIONS = [(1, SCANNER_V1)]
 APP_STATE_MIGRATIONS = [(1, APP_STATE_V1)]
+
+
+# ---------------------------------------------------------------------------------------------- app_state v2 (S2)
+# The owner's own records: what was actually traded, the plan attached to a position, and what the broker showed.
+# All append-only: a mistake is voided or superseded, never edited, so the journal can be audited.
+APP_STATE_V2 = _fmt("""
+CREATE TABLE trade(
+  trade_id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ticker TEXT NOT NULL CHECK(ticker GLOB '[A-Z0-9]*' AND length(ticker) BETWEEN 2 AND 12),
+  side TEXT NOT NULL CHECK(side IN ('BUY','SELL')),
+  trade_date TEXT NOT NULL CHECK(trade_date GLOB '@DATE'),
+  quantity INTEGER NOT NULL CHECK(quantity > 0),
+  price_vnd INTEGER NOT NULL CHECK(price_vnd > 0),
+  fee_vnd INTEGER CHECK(fee_vnd IS NULL OR fee_vnd >= 0),
+  tax_vnd INTEGER CHECK(tax_vnd IS NULL OR tax_vnd >= 0),
+  source TEXT NOT NULL CHECK(source IN ('manual','csv')),
+  note TEXT,
+  created_at TEXT NOT NULL CHECK(created_at GLOB '@TS'));
+CREATE INDEX ix_trade_ticker ON trade(ticker, trade_date, trade_id);
+""" + _immutable("tr", "trade", "trade", ("trade_id",)) + """
+CREATE TABLE trade_void(
+  trade_id INTEGER PRIMARY KEY REFERENCES trade(trade_id),
+  reason TEXT NOT NULL CHECK(length(reason) > 0),
+  voided_at TEXT NOT NULL CHECK(voided_at GLOB '@TS'));
+""" + _immutable("tv", "trade_void", "trade_void", ("trade_id",)) + """
+CREATE TABLE holding_plan(
+  plan_id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ticker TEXT NOT NULL CHECK(ticker GLOB '[A-Z0-9]*' AND length(ticker) BETWEEN 2 AND 12),
+  stop_vnd INTEGER NOT NULL CHECK(stop_vnd > 0),
+  target_vnd INTEGER CHECK(target_vnd IS NULL OR target_vnd > 0),
+  time_exit_sessions INTEGER CHECK(time_exit_sessions IS NULL OR time_exit_sessions >= 2),
+  note TEXT,
+  created_at TEXT NOT NULL CHECK(created_at GLOB '@TS'));
+CREATE INDEX ix_plan_ticker ON holding_plan(ticker, plan_id);
+""" + _immutable("hp", "holding_plan", "holding_plan", ("plan_id",)) + """
+CREATE TABLE broker_position(
+  snap_id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ticker TEXT NOT NULL CHECK(ticker GLOB '[A-Z0-9]*' AND length(ticker) BETWEEN 2 AND 12),
+  as_of TEXT NOT NULL CHECK(as_of GLOB '@DATE'),
+  quantity INTEGER NOT NULL CHECK(quantity >= 0),
+  sellable_quantity INTEGER NOT NULL CHECK(sellable_quantity >= 0 AND sellable_quantity <= quantity),
+  created_at TEXT NOT NULL CHECK(created_at GLOB '@TS'));
+CREATE INDEX ix_broker_ticker ON broker_position(ticker, as_of, snap_id);
+""" + _immutable("bp", "broker_position", "broker_position", ("snap_id",)))
+
+APP_STATE_MIGRATIONS = [(1, APP_STATE_V1), (2, APP_STATE_V2)]

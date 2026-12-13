@@ -23,7 +23,7 @@ NOW = "2026-01-02T08:30:00Z"
 
 class TestSettings(unittest.TestCase):
     def write(self, text):
-        d = tempfile.TemporaryDirectory()
+        d = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(d.cleanup)
         p = Path(d.name) / "c.yaml"
         p.write_text(text, encoding="utf-8")
@@ -70,7 +70,7 @@ class TestSettings(unittest.TestCase):
 
 class TestStorage(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(self.tmp.cleanup)
         self.path = Path(self.tmp.name) / "scanner.sqlite"
         self.db = init_database(self.path, SCANNER_MIGRATIONS, db_kind="scanner", data_mode="fixture")
@@ -199,7 +199,7 @@ class TestStorage(unittest.TestCase):
 
 class TestDemo(unittest.TestCase):
     def test_demo_is_labelled_repeatable_and_inbox_only(self):
-        with tempfile.TemporaryDirectory() as d:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
             r1 = run_demo(Path(d))
             r2 = run_demo(Path(d))              # a second run rebuilds, no "exists" failure
             self.assertEqual(r1["inbox"], r2["inbox"])
@@ -216,7 +216,7 @@ class TestDemo(unittest.TestCase):
                 c.close()      # Windows cannot delete an open database file
 
     def test_demo_refuses_to_overwrite_a_real_database(self):
-        with tempfile.TemporaryDirectory() as d:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
             init_database(Path(d) / "scanner.sqlite", SCANNER_MIGRATIONS, db_kind="scanner", data_mode="real").close()
             with self.assertRaises(MigrationError):
                 run_demo(Path(d))
