@@ -10,6 +10,8 @@ from pathlib import Path
 from ai_stock_scanner import __version__
 from ai_stock_scanner.config import ROOT, ConfigError, load_settings
 from ai_stock_scanner.demo import render, run_demo
+from ai_stock_scanner.alerts.inbox import list_inbox, render_item
+from ai_stock_scanner.alerts.run import is_late, latest_digest, run_scan
 from ai_stock_scanner.holdings import commands as hc
 from ai_stock_scanner.holdings.ledger import replay
 from ai_stock_scanner.holdings.monitor import monitor_holdings
@@ -95,6 +97,65 @@ def _symbols(settings):
         c.close()
 
 
+def cmd_run(args) -> int:
+    settings = load_settings(args.config)
+    now = _now()
+    trigger = "manual"
+    if args.auto:
+        from ai_stock_scanner.ingest.sessions import expected_session
+        trigger = "catch-up" if is_late(now, expected_session(now, closed_dates(settings.scanner_db)).isoformat(),
+                                        closed_dates(settings.scanner_db)) else "scheduled"
+    r = run_scan(settings, now=now, trigger=trigger)
+    if r.status == "busy":
+        print(f"run: {r.message}")
+        return 1
+    print(f"run: {r.status} - session {r.session}, vintage {r.vintage}" + (" (LATE)" if r.late else "")
+          + f", {r.events} new alert event(s), {r.delivered} delivered to the inbox" + (f". {r.message}" if r.message else ""))
+    if r.digest_text and not args.quiet:
+        print()
+        print(r.digest_text)
+    return 0
+
+
+def cmd_digest(args) -> int:
+    settings = load_settings(args.config)
+    if not settings.scanner_db.exists():
+        print("No digest yet. Run `ai-scanner run` first.")
+        return 1
+    from ai_stock_scanner.storage.db import connect
+    c = connect(settings.scanner_db, readonly=True)
+    try:
+        d = latest_digest(c, args.session)
+    finally:
+        c.close()
+    if not d:
+        print("No digest yet. Run `ai-scanner run` first.")
+        return 1
+    print(d["text"])
+    return 0
+
+
+def cmd_inbox(args) -> int:
+    settings = load_settings(args.config)
+    items = list_inbox(settings, include_acked=args.all)
+    if args.action == "ack":
+        keys = [i["key"] for i in items] if args.event_id == "all" else [args.event_id]
+        app = _app_db(settings)
+        try:
+            n = hc.ack_events(app, keys)
+        finally:
+            app.close()
+        print(f"acknowledged {n} item(s) (nothing is deleted; a new transition still raises a new alert)")
+        return 0
+    if not items:
+        print("Inbox is empty." if args.all else "No unread alerts.")
+        return 0
+    for i in items:
+        print(render_item(i))
+        print()
+    return 0
+
+
 def cmd_holdings(args) -> int:
     settings = load_settings(args.config)
     print(render_report(monitor_holdings(settings, _now())))
@@ -173,6 +234,21 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--symbols", default="", help="extra comma-separated symbols (indices and watchlist are always included)")
     r.add_argument("--all", action="store_true", help="every live symbol: about 4 hours at the 10 s crawl spacing")
     r.set_defaults(func=cmd_refresh)
+    ru = sub.add_parser("run", help="analyse holdings, record alert events, write the digest, deliver to the inbox")
+    ru.add_argument("--config", type=Path, default=None)
+    ru.add_argument("--auto", action="store_true", help="scheduler mode: marks the run scheduled or catch-up")
+    ru.add_argument("--quiet", action="store_true", help="do not print the digest")
+    ru.set_defaults(func=cmd_run)
+    dg_ = sub.add_parser("digest", help="show the latest end-of-day digest")
+    dg_.add_argument("--config", type=Path, default=None)
+    dg_.add_argument("--session", default=None, help="a specific session date YYYY-MM-DD")
+    dg_.set_defaults(func=cmd_digest)
+    ib = sub.add_parser("inbox", help="unread alerts (HIGH first); `inbox ack all` marks them read")
+    ib.add_argument("action", nargs="?", choices=("ack",), default=None)
+    ib.add_argument("event_id", nargs="?", default=None, help="an event id, or `all`")
+    ib.add_argument("--all", action="store_true", help="include acknowledged items")
+    ib.add_argument("--config", type=Path, default=None)
+    ib.set_defaults(func=cmd_inbox)
     h = sub.add_parser("holdings", help="status of every open position: P&L, stop, sellable quantity, alerts (read-only)")
     h.add_argument("--config", type=Path, default=None)
     h.set_defaults(func=cmd_holdings)

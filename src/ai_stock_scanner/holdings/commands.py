@@ -158,6 +158,16 @@ def set_broker_position(conn: sqlite3.Connection, *, ticker, as_of, quantity, se
     return conn.execute("SELECT max(snap_id) FROM broker_position").fetchone()[0]
 
 
+def ack_events(conn: sqlite3.Connection, event_keys: list[str], now=None) -> int:
+    """Mark inbox items as read. This only hides them from the unread list: nothing is deleted, and a later event
+    for a new transition is unaffected (acknowledgement never suppresses an alarm)."""
+    stamp = utc_z(now or dt.datetime.now(dt.timezone.utc))
+    n = 0
+    for key in event_keys:
+        n += conn.execute("INSERT OR IGNORE INTO alert_ack(event_key, acked_at) VALUES(?,?)", (key, stamp)).rowcount
+    return n
+
+
 @dataclass
 class ImportResult:
     rows: int

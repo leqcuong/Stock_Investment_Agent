@@ -202,3 +202,28 @@ CREATE INDEX ix_broker_ticker ON broker_position(ticker, as_of, snap_id);
 """ + _immutable("bp", "broker_position", "broker_position", ("snap_id",)))
 
 APP_STATE_MIGRATIONS = [(1, APP_STATE_V1), (2, APP_STATE_V2)]
+
+
+# ---------------------------------------------------------------------------------------------- scanner v2 (S3)
+# Holdings are keyed by ticker (there is no security table yet), so events carry a `ticker` column. The state log
+# is append-only; "latest state per ticker" is a view. CLOSED marks a position that no longer exists, so a re-buy
+# later is compared with "none", not with a stale alarm.
+SCANNER_V2 = _fmt("""
+ALTER TABLE alert_event ADD COLUMN ticker TEXT;
+CREATE TABLE holding_state_log(
+  log_id INTEGER PRIMARY KEY AUTOINCREMENT,
+  run_id INTEGER NOT NULL REFERENCES analysis_run(run_id),
+  ticker TEXT NOT NULL,
+  session_date TEXT NOT NULL CHECK(session_date GLOB '@DATE'),
+  vintage_seq INTEGER NOT NULL,
+  state TEXT NOT NULL CHECK(state IN ('HOLD','INSUFFICIENT_DATA','INVALIDATED','EXIT_REVIEW','TAKE_PROFIT_REVIEW','CLOSED')),
+  status_json TEXT NOT NULL,
+  created_at TEXT NOT NULL CHECK(created_at GLOB '@TS'));
+CREATE INDEX ix_hsl_ticker ON holding_state_log(ticker, log_id);
+""" + _immutable("hsl", "holding_state_log", "holding_state_log", ("log_id",)) + """
+CREATE VIEW holding_state_latest AS
+SELECT l.ticker, l.state, l.session_date, l.vintage_seq, l.run_id, l.log_id
+FROM holding_state_log l JOIN (SELECT ticker, MAX(log_id) AS m FROM holding_state_log GROUP BY ticker) x ON x.m = l.log_id;
+""")
+
+SCANNER_MIGRATIONS = [(1, SCANNER_V1), (2, SCANNER_V2)]

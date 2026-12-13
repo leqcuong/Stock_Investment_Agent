@@ -104,6 +104,17 @@ S2 and S3 precede S4: sell protection before new buy ideas.
 ### S0 and S1 (committed)
 Foundation, settings, SQLite schema, demo; data refresh with a blocked-run path. Live refresh is blocked while the installed vnstock 5.2.1 is rejected by the licence server (owner decision pending: upgrade to generation 6, register, or another source).
 
+### S3 alerts, digest and inbox (delivered)
+Commands: `ai-scanner run`, `digest`, `inbox [ack]`. Design follows ADR-011 and R11 §4.2/4.4/4.5/4.6.
+
+- Events are created inside the run's single transaction (state rows, events, digest, final run status); a crash rolls everything back and the run is marked `failed` (class name only). Delivery is a separate step: a write-ahead `started` row, then `sent`/`failed`/`abandoned`; retries use not-before times (+5 min, +30 min, +2 h, +6 h) and stop at 5 attempts; HIGH is sent first; a synthetic event is never offered to a non-inbox channel and the database refuses it anyway.
+- **Vintage** = a counter per session that increases whenever the run's inputs change (new bars, a new trade, an edited plan, a broker snapshot). Identical inputs are a replay and create nothing (A03). This is stricter than R11's "data vintage only" because the owner's own edits can flip a state back and forth inside one session, and each qualifying flip must still alert.
+- **CLOSED** state rows mark positions that no longer exist, so a re-bought name is compared with nothing, not with an old alarm.
+- **LATE** = the next session's 09:00 ICT has passed; stored as `on_time=0`, `late_by_s`, `late=1`, and stated in the digest (A27).
+- Only `VNSTOCK_AUTH_REQUIRED` is pushed as an operational event (once per session and vintage); other conditions are digest footer lines.
+- Not built: external channels and their circuit breaker, the new-setup cap (needs discovery, S4), `restore_epoch`, the scheduler (S5), digest file export.
+- Product choices still open: whether a withdrawn alerted setup (`ENTRY_SETUP -> WAIT`) sends an INFO event (default: digest only); whether a long-running unresolved HIGH should be re-announced daily (default: digest only).
+
 ### S2 holdings and monitor (delivered)
 Commands: `ai-scanner trade add|void|import|list`, `plan`, `broker`, `holdings`. Records live in `app_state.sqlite` (append-only: a mistake is voided, a plan is superseded). The monitor reads only and writes nothing; S3 persists transitions as alert events.
 
