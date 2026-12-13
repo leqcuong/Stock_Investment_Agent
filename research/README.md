@@ -2,7 +2,7 @@
 
 **Source requirement:** [../requirement/AI_Stock_Scanner_Agent_Handoff.md](../requirement/AI_Stock_Scanner_Agent_Handoff.md) (v1.0, 5 Nov 2026) — referred to below as *the handoff*; `§n` = handoff section n.
 **Purpose:** Before any P0–P6 code is written, research agents find the best-supported way to meet each part of the handoff, using primary documentation, academic/practitioner literature, and existing open-source work.
-**Status:** Specs ready. No findings yet.
+**Status:** Findings written for R02–R11; R01 descoped by the owner (2026-12-13). Next: Tech Lead synthesis and gates G1–G3 (§4).
 
 ## 1. Where this fits in the delivery pipeline
 
@@ -67,7 +67,7 @@ The handoff goes straight from specification to build. This phase is inserted be
 
 | ID | Assigned to | Status | Findings |
 | --- | --- | --- | --- |
-| R01 | — | Not started (owner chose to run it last) | — |
+| R01 | — | **Descoped by the owner (2026-12-13).** vnstock is the working primary source (ADR-001); the TCBS adapter and the unattended-auth question are deferred. Gate G1 needs the owner's sign-off on that basis | — |
 | R02 | research agent (Claude) + live backfill | Done; Addenda A–F supersede parts of §§1–7 (see banner) | [R02_findings.md](findings/R02_findings.md) |
 | R03 | Codex | Written; core rules cross-checked 2026-11-07, tax, official-site rule text and 2025 rule versions still open | [R03_findings.md](findings/R03_findings.md) |
 | R04 | research agent (Claude) + 4 read-only sub-agents | Written 2026-11-07; recommends Option A (build custom), G2 not triggered; registry facts re-checked, class/line citations are sub-agent reads; Addendum A (2026-11-20) re-checked Qlib/vnstock facts against an external resource list, no change to the recommendation | [R04_findings.md](findings/R04_findings.md) |
@@ -77,6 +77,6 @@ The handoff goes straight from specification to build. This phase is inserted be
 | R08 | Codex (web chat) | Written; citations and arithmetic independently verified 2026-11-07 (no invented source; S14 mislabelled as a China study and a few bibliography gaps, see the verification note) | [R08_findings.md](findings/R08_findings.md) |
 | R09 | research agent (Claude) + 4 specialist sub-agents + red team | Written 2026-11-09 after cross-examination and a red-team pass; recommends an end-of-day policy simulator (next-ATO entry, OPEN-only exits, raw-as-of-t checks from a versioned corporate-action table, one cost ledger, E_mid for gates); HOSE headline, HNX proxy, UPCoM excluded; calibrations from the 2023-09+ one-minute era only; corporate-action crawl not yet run (adjusted-only mode is a proxy); settlement credit time and cash lag not verified at primary text | [R09_findings.md](findings/R09_findings.md) |
 | R10 | research agent (Claude) + 4 specialist sub-agents + red team | Written 2026-11-13 after cross-examination and a red-team pass; keeps the §11 `min` shape but fills 17 gaps (verified algorithm, 71 reference tests); vol-based stress shock, additive joint cap, full-count themes, per-state heat table, TWR unit-value accounting, drawdown multiplier scaling new-risk headroom; default limits make personalised sizes small (max invested ≈ 7–15%, ZERO at VND 100m for most names above ≈ 50k) so disclosure is required; stress calibration is one market / in-sample index floor; margin figures for the user's broker Unknown (TCBS HTTP 403) | [R10_findings.md](findings/R10_findings.md) |
-| R11 | — | Not started | — |
+| R11 | research agent (Claude) + 1 web sub-agent | Written 2026-12-13; keeps R05's insert-only outbox and adds an event key without wall-clock time (vintage included), write-ahead delivery rows with derived state, at-least-once delivery with exactly-once effect only where the channel dedupes, a transition table, digest template and operational-alert table; prototype 15/15 checks (synthetic, fake transport, one mutation-tested); channel shortlist email, Zalo Bot, Telegram (Telegram reachability in Vietnam, Zalo pricing and quota, and most terms-of-service positions Unknown; only the Zalo clause was re-read); nothing sent, no channel configured | [R11_findings.md](findings/R11_findings.md), [prototype](notes/R11_evidence/outbox_proto.py) |
 
 Verification record: [notes/verification_2026-11-07.md](notes/verification_2026-11-07.md). Reference note on the supplied book: [notes/Graham_Intelligent_Investor_fit.md](notes/Graham_Intelligent_Investor_fit.md).
