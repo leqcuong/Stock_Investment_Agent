@@ -1,0 +1,9 @@
+# Non-secret settings. `null` means "unknown": the tool must not guess it (handoff 12.2, ADR-005).
+# Secrets (API keys, tokens, passwords) never go here; they live in Windows Credential Manager.
+mode: paper              # analysis and alerts only; orders are placed by hand
+data_dir: data           # market_daily.sqlite (crawl cache), scanner.sqlite, app_state.sqlite
+account:
+  equity_vnd: null       # not supplied yet: no personalised quantities are issued (A16)
+  cash_vnd: null
+alerts:
+  channel: inbox         # local inbox and daily digest; no external channel is configured

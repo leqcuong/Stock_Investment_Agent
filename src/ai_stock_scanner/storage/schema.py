@@ -1,0 +1,158 @@
+"""DDL for scanner.sqlite (batch process) and app_state.sqlite (UI process).
+
+Source: R05 Appendix A (tested 27/27) plus the R11 outbox columns (ADR-011). Immutable tables get BEFORE UPDATE,
+DELETE and INSERT guards (the INSERT guard closes the `INSERT OR REPLACE` bypass; connections set
+recursive_triggers=ON). Instants are fixed-width UTC `...Z`; session dates are ICT dates.
+
+Not here yet (later slices, each a new migration): plans and plan lifecycle (S4), lots and transactions (S2),
+account snapshot and sizing decisions (S4), corporate actions and trading snapshot (S1). `alert_event.plan_id`
+has no foreign key until the plan table exists.
+"""
+_TS = "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z"
+_DATE = "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]"
+
+
+def _fmt(sql: str) -> str:
+    return sql.replace("@TS", _TS).replace("@DATE", _DATE)
+
+
+def _immutable(prefix: str, table: str, what: str, key_cols: tuple[str, ...]) -> str:
+    """UPDATE, DELETE and INSERT-over-existing-key guards for an append-only table."""
+    exists = " OR ".join(f"{c}=NEW.{c}" for c in key_cols)
+    return (f"CREATE TRIGGER {prefix}_no_update BEFORE UPDATE ON {table} BEGIN SELECT RAISE(ABORT,'{what} immutable'); END;\n"
+            f"CREATE TRIGGER {prefix}_no_delete BEFORE DELETE ON {table} BEGIN SELECT RAISE(ABORT,'{what} immutable'); END;\n"
+            f"CREATE TRIGGER {prefix}_no_replace BEFORE INSERT ON {table} WHEN EXISTS(SELECT 1 FROM {table} WHERE {exists})\n"
+            f"  BEGIN SELECT RAISE(ABORT,'{what} exists'); END;\n")
+
+
+_META = """
+CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+""" + _immutable("meta", "meta", "meta", ("key",))
+
+SCANNER_V1 = _fmt(_META + """
+CREATE TABLE fin_obs(
+  obs_id INTEGER PRIMARY KEY AUTOINCREMENT,
+  security_id INTEGER NOT NULL,
+  statement TEXT NOT NULL, period_end TEXT NOT NULL, period_type TEXT NOT NULL, basis TEXT NOT NULL,
+  metric TEXT NOT NULL, source TEXT NOT NULL,
+  value REAL, unit TEXT NOT NULL,
+  published_at TEXT CHECK(published_at IS NULL OR published_at GLOB '@TS'),
+  first_observed_at TEXT NOT NULL CHECK(first_observed_at GLOB '@TS'),
+  known_from TEXT NOT NULL CHECK(known_from GLOB '@TS'),
+  known_from_basis TEXT NOT NULL CHECK(known_from_basis IN ('published','first_observed','assumed_lag')),
+  fetch_id INTEGER NOT NULL,
+  content_hash TEXT NOT NULL);
+CREATE INDEX ix_fin_key ON fin_obs(security_id,statement,period_end,period_type,basis,metric,source,obs_id);
+CREATE INDEX ix_fin_asof ON fin_obs(security_id,metric,period_end,known_from);
+CREATE TRIGGER fin_no_update BEFORE UPDATE ON fin_obs BEGIN SELECT RAISE(ABORT,'fin_obs is append-only'); END;
+CREATE TRIGGER fin_no_delete BEFORE DELETE ON fin_obs BEGIN SELECT RAISE(ABORT,'fin_obs is append-only'); END;
+CREATE TRIGGER fin_no_replace BEFORE INSERT ON fin_obs WHEN NEW.obs_id IS NOT NULL AND EXISTS(SELECT 1 FROM fin_obs WHERE obs_id=NEW.obs_id)
+  BEGIN SELECT RAISE(ABORT,'fin_obs id exists'); END;
+CREATE VIEW fin_obs_pit AS
+  SELECT *, (known_from_basis IN ('published','first_observed')) AS pit_safe FROM fin_obs;
+
+CREATE TABLE model_registry(
+  model_id TEXT PRIMARY KEY, sha256 TEXT NOT NULL UNIQUE, card_json TEXT NOT NULL,
+  created_at TEXT NOT NULL CHECK(created_at GLOB '@TS'));
+CREATE TRIGGER mr_no_update BEFORE UPDATE ON model_registry BEGIN SELECT RAISE(ABORT,'model_registry immutable'); END;
+CREATE TRIGGER mr_no_delete BEFORE DELETE ON model_registry BEGIN SELECT RAISE(ABORT,'model_registry immutable'); END;
+CREATE TRIGGER mr_no_replace BEFORE INSERT ON model_registry WHEN EXISTS(SELECT 1 FROM model_registry WHERE model_id=NEW.model_id OR sha256=NEW.sha256)
+  BEGIN SELECT RAISE(ABORT,'model id or sha exists'); END;
+
+CREATE TABLE analysis_run(
+  run_id INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind TEXT NOT NULL CHECK(kind IN ('ingest','scan','train','export')),
+  session_date TEXT NOT NULL CHECK(session_date GLOB '@DATE'),
+  trigger TEXT NOT NULL CHECK(trigger IN ('scheduled','catch-up','manual')),
+  status TEXT NOT NULL CHECK(status IN ('running','completed','partial','waiting_data','failed','blocked','abandoned')),
+  attempt INTEGER NOT NULL DEFAULT 1,
+  supersedes_run_id INTEGER REFERENCES analysis_run(run_id),
+  scheduled_for TEXT, started_at TEXT NOT NULL CHECK(started_at GLOB '@TS'), heartbeat_at TEXT, finished_at TEXT,
+  lease_pid INTEGER, lease_pid_started TEXT, boot_id TEXT,
+  on_time INTEGER CHECK(on_time IN (0,1)), late_by_s INTEGER,
+  data_cutoff TEXT, vintage_seq INTEGER NOT NULL DEFAULT 0, max_obs_id INTEGER,
+  config_hash TEXT, universe_version TEXT, code_version TEXT, calendar_version TEXT, vnstock_version TEXT,
+  model_id TEXT REFERENCES model_registry(model_id),
+  coverage_json TEXT, is_partial INTEGER, warnings_json TEXT, error_code TEXT, error_detail TEXT,
+  CHECK(status<>'completed' OR data_cutoff=session_date));
+CREATE UNIQUE INDEX ux_running ON analysis_run((1)) WHERE status='running';
+CREATE UNIQUE INDEX ux_completed ON analysis_run(kind,session_date,ifnull(config_hash,''),ifnull(universe_version,''),ifnull(model_id,''),vintage_seq) WHERE status='completed';
+CREATE TRIGGER run_terminal_immutable BEFORE UPDATE ON analysis_run WHEN OLD.status<>'running'
+  BEGIN SELECT RAISE(ABORT,'terminal analysis_run is immutable'); END;
+CREATE TRIGGER run_frozen BEFORE UPDATE ON analysis_run WHEN OLD.max_obs_id IS NOT NULL AND NEW.max_obs_id IS NOT OLD.max_obs_id
+  BEGIN SELECT RAISE(ABORT,'watermark is frozen'); END;
+CREATE TRIGGER run_no_delete BEFORE DELETE ON analysis_run BEGIN SELECT RAISE(ABORT,'analysis_run is append-only'); END;
+
+CREATE TABLE forecast(
+  forecast_id INTEGER PRIMARY KEY AUTOINCREMENT,
+  run_id INTEGER NOT NULL REFERENCES analysis_run(run_id),
+  model_id TEXT NOT NULL REFERENCES model_registry(model_id),
+  security_id INTEGER NOT NULL,
+  session_date TEXT NOT NULL CHECK(session_date GLOB '@DATE'),
+  horizon_sessions INTEGER NOT NULL, target TEXT NOT NULL, prediction REAL NOT NULL,
+  created_at TEXT NOT NULL CHECK(created_at GLOB '@TS'),
+  UNIQUE(model_id,security_id,session_date,horizon_sessions,target));
+CREATE TRIGGER fc_no_update BEFORE UPDATE ON forecast BEGIN SELECT RAISE(ABORT,'forecast immutable'); END;
+CREATE TRIGGER fc_no_delete BEFORE DELETE ON forecast BEGIN SELECT RAISE(ABORT,'forecast immutable'); END;
+CREATE TRIGGER fc_no_replace BEFORE INSERT ON forecast WHEN EXISTS(
+  SELECT 1 FROM forecast WHERE (model_id=NEW.model_id AND security_id=NEW.security_id AND session_date=NEW.session_date
+    AND horizon_sessions=NEW.horizon_sessions AND target=NEW.target) OR forecast_id=NEW.forecast_id)
+  BEGIN SELECT RAISE(ABORT,'forecast exists'); END;
+
+CREATE TABLE exchange_session(
+  exchange TEXT NOT NULL, session_date TEXT NOT NULL CHECK(session_date GLOB '@DATE'),
+  state TEXT NOT NULL CHECK(state IN ('open','closed','half_day','unconfirmed')),
+  source TEXT NOT NULL CHECK(source IN ('rule_weekend','official_notice','observed_bars','observed_no_bars','manual')),
+  note TEXT, PRIMARY KEY(exchange,session_date)) WITHOUT ROWID;
+CREATE TABLE calendar_coverage(
+  exchange TEXT PRIMARY KEY, coverage_to TEXT NOT NULL, source TEXT NOT NULL, verified_at TEXT NOT NULL);
+
+CREATE TABLE alert_event(
+  event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+  event_key TEXT NOT NULL UNIQUE,
+  run_id INTEGER NOT NULL REFERENCES analysis_run(run_id),
+  event_type TEXT NOT NULL CHECK(event_type IN ('TRANSITION','DIGEST','OPERATIONAL')),
+  security_id INTEGER,
+  context TEXT NOT NULL CHECK(context IN ('holding','watchlist','discovery','system')),
+  from_state TEXT, to_state TEXT,
+  session_date TEXT NOT NULL CHECK(session_date GLOB '@DATE'),
+  vintage_seq INTEGER NOT NULL,
+  severity TEXT NOT NULL CHECK(severity IN ('HIGH','MEDIUM','INFO')),
+  late INTEGER NOT NULL DEFAULT 0 CHECK(late IN (0,1)),
+  synthetic INTEGER NOT NULL DEFAULT 0 CHECK(synthetic IN (0,1)),
+  deliver_by TEXT,
+  plan_id INTEGER,
+  payload_json TEXT NOT NULL,
+  created_at TEXT NOT NULL CHECK(created_at GLOB '@TS'));
+""" + _immutable("ae", "alert_event", "alert_event", ("event_key", "event_id")) + """
+CREATE TABLE alert_delivery(
+  event_key TEXT NOT NULL REFERENCES alert_event(event_key),
+  channel TEXT NOT NULL,
+  attempt INTEGER NOT NULL,
+  status TEXT NOT NULL CHECK(status IN ('started','sent','failed','abandoned')),
+  at TEXT NOT NULL CHECK(at GLOB '@TS'),
+  failure_code TEXT, retry_after TEXT, transport_msg_id TEXT,
+  PRIMARY KEY(event_key, channel, attempt, status)) WITHOUT ROWID;
+CREATE TRIGGER ad_no_update BEFORE UPDATE ON alert_delivery BEGIN SELECT RAISE(ABORT,'alert_delivery append-only'); END;
+CREATE TRIGGER ad_no_delete BEFORE DELETE ON alert_delivery BEGIN SELECT RAISE(ABORT,'alert_delivery append-only'); END;
+CREATE TRIGGER ad_no_synthetic_external BEFORE INSERT ON alert_delivery
+  WHEN NEW.channel <> 'inbox' AND (SELECT synthetic FROM alert_event WHERE event_key = NEW.event_key) = 1
+  BEGIN SELECT RAISE(ABORT,'synthetic event cannot use an external channel'); END;
+CREATE VIEW alert_delivery_state AS
+SELECT event_key, channel, attempt, status, retry_after, at
+FROM (SELECT d.*, ROW_NUMBER() OVER (PARTITION BY event_key, channel
+        ORDER BY attempt DESC, CASE status WHEN 'sent' THEN 4 WHEN 'abandoned' THEN 3
+                                           WHEN 'failed' THEN 2 ELSE 1 END DESC) rn
+      FROM alert_delivery d) WHERE rn = 1;
+""")
+
+APP_STATE_V1 = _fmt(_META + """
+CREATE TABLE alert_ack(event_key TEXT PRIMARY KEY, acked_at TEXT NOT NULL CHECK(acked_at GLOB '@TS'));
+CREATE TABLE journal_draft(page TEXT PRIMARY KEY, body TEXT NOT NULL, updated_at TEXT NOT NULL CHECK(updated_at GLOB '@TS'));
+CREATE TABLE journal_note(note_id INTEGER PRIMARY KEY, session_date TEXT NOT NULL CHECK(session_date GLOB '@DATE'),
+  body TEXT NOT NULL, created_at TEXT NOT NULL CHECK(created_at GLOB '@TS'));
+CREATE TABLE watchlist(ticker TEXT PRIMARY KEY, tags TEXT, note TEXT, created_at TEXT NOT NULL CHECK(created_at GLOB '@TS'));
+""")
+
+SCANNER_MIGRATIONS = [(1, SCANNER_V1)]
+APP_STATE_MIGRATIONS = [(1, APP_STATE_V1)]

@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ai-stock-scanner"
+version = "0.1.0"
+description = "Local, end-of-day stock scanner for Vietnam: buy plans, holdings tracking, sell-point alerts (analysis only, manual execution)"
+requires-python = ">=3.13,<3.14"
+dependencies = [
+  "pydantic>=2.7",
+  "pydantic-settings>=2.3",
+  "pyyaml>=6",
+]
+
+[project.scripts]
+ai-scanner = "ai_stock_scanner.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
