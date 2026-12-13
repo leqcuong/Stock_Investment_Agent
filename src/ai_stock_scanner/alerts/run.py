@@ -20,6 +20,7 @@ from ai_stock_scanner.config import Settings
 from ai_stock_scanner.holdings.monitor import monitor_holdings
 from ai_stock_scanner.holdings.settlement import session_after
 from ai_stock_scanner.ingest.sessions import VN_TZ, closed_dates, expected_session, freshness_report
+from ai_stock_scanner.plans.store import active_setups
 from ai_stock_scanner.storage.db import connect, init_database, utc_z
 from ai_stock_scanner.storage.schema import SCANNER_MIGRATIONS
 
@@ -47,8 +48,9 @@ def is_late(now: dt.datetime, session: str, closed=frozenset()) -> bool:
     return now.astimezone(VN_TZ) >= dt.datetime.combine(nxt, OPEN_TIME, VN_TZ)
 
 
-def _fingerprint(statuses: list[dict], untracked) -> str:
-    return hashlib.sha256(json.dumps([statuses, untracked], sort_keys=True, default=str).encode()).hexdigest()
+def _fingerprint(statuses: list[dict], untracked, setups: list[dict] | None = None) -> str:
+    parts = [statuses, untracked] + ([[p["plan_key"] for p in setups]] if setups else [])      # no plans: same hash as before S4
+    return hashlib.sha256(json.dumps(parts, sort_keys=True, default=str).encode()).hexdigest()
 
 
 def latest_digest(conn, session: str | None = None) -> dict | None:
@@ -74,7 +76,8 @@ def run_scan(settings: Settings, *, now: dt.datetime, trigger: str = "manual", t
 
         report = monitor_holdings(settings, now)
         statuses = [s.as_dict() for s in report.statuses]
-        fp = _fingerprint(statuses, report.untracked_broker)
+        setups = active_setups(settings.scanner_db, settings.app_state_db, session)
+        fp = _fingerprint(statuses, report.untracked_broker, setups)
         prior = scanner.execute(
             "SELECT vintage_seq, json_extract(coverage_json,'$.inputs_hash') FROM analysis_run WHERE kind='scan' AND "
             "session_date=? AND status IN ('completed','partial') ORDER BY run_id DESC LIMIT 1", (session,)).fetchone()
@@ -106,7 +109,7 @@ def run_scan(settings: Settings, *, now: dt.datetime, trigger: str = "manual", t
             dig = dg.build_digest(session=session, transitions=transitions, freshness=fresh, late=late,
                                   scheduled_for=scheduled.strftime("%Y-%m-%d %H:%M"),
                                   run_at=now.astimezone(VN_TZ).strftime("%Y-%m-%d %H:%M"), last_ingest=last_ingest,
-                                  untracked_broker=report.untracked_broker)
+                                  untracked_broker=report.untracked_broker, setups=setups)
             rec = ob.record_scan(scanner, run_id=run_id, session=session, vintage=vintage, transitions=transitions, digest=dig,
                                  operational=dg.operational_events(last_ingest, fresh), late=late, now=now)
             scanner.execute(

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from ai_stock_scanner.alerts.outbox import Operational, Transition
 from ai_stock_scanner.holdings.report import FLAG_TEXT
+from ai_stock_scanner.plans.report import size_brief
 
 ALARMS = ("INVALIDATED", "EXIT_REVIEW", "TAKE_PROFIT_REVIEW")
 
@@ -37,7 +38,7 @@ def _holding_line(s: dict) -> list[str]:
 
 def build_digest(*, session: str, transitions: list[Transition], freshness: dict | None, late: bool,
                  scheduled_for: str | None = None, run_at: str | None = None, synthetic: bool = False,
-                 last_ingest: dict | None = None, untracked_broker: list | None = None) -> dict:
+                 last_ingest: dict | None = None, untracked_broker: list | None = None, setups: list[dict] | None = None) -> dict:
     statuses = [t.status for t in transitions]
     alarms = [s for s in statuses if s["state"] in ALARMS]
     lacking = [s for s in statuses if s["state"] == "INSUFFICIENT_DATA"]
@@ -76,8 +77,14 @@ def build_digest(*, session: str, transitions: list[Transition], freshness: dict
         L.append("   No open positions recorded.")
     for t, qty in (untracked_broker or []):
         L.append(f"   {t}: the broker shows {qty:,} shares that are not in your ledger.")
-    L += ["", "2. NEW CONDITIONAL SETUPS",
-          "   Not available in this build (discovery is not built yet). An empty section here says nothing about the market."]
+    L += ["", "2. CONDITIONAL BUY SETUPS FOR THE NEXT SESSION  (for review; not orders, not advice)"]
+    if setups:
+        for p in setups:
+            L.append(f"   {p['ticker']:<6} buy only at or below {p['entry_cap_vnd']:,} on {p['entry_session']}; stop {p['stop_vnd'] or 0:,}; "
+                     f"{size_brief(p)}  ({p['plan_key']})")
+        L.append("   Above the band at the open: skip, do not chase. Details: ai-scanner buy show <id>.")
+    else:
+        L.append("   None saved. An empty section says nothing about the market: the baseline scan is run separately (`buy scan`).")
     changes = [t for t in transitions if t.prev != t.new and not (t.prev is None and t.new == "HOLD")]
     L += ["", "3. CHANGES SINCE LAST DIGEST"]
     L += [f"   {t.ticker}  {t.prev or 'new'} -> {t.new}" for t in changes] or ["   (none)"]
@@ -99,5 +106,6 @@ def build_digest(*, session: str, transitions: list[Transition], freshness: dict
     sysl.append("Backup: not automated yet (copy data\\app_state.sqlite yourself).")
     L += [f"   {x}" for x in sysl]
     L += ["", "Analysis only. No order is placed by this tool. Trailing and default-target rules are experimental."]
-    counts = {"alarms": len(alarms), "cannot_evaluate": len(lacking), "hold": len(rest), "changes": len(changes)}
+    counts = {"alarms": len(alarms), "cannot_evaluate": len(lacking), "hold": len(rest), "changes": len(changes),
+              "setups": len(setups or [])}
     return {"text": "\n".join(L), "counts": counts, "late": late, "session": session}

@@ -423,7 +423,7 @@ class TestCommands(unittest.TestCase):
         path = Path(self.tmp.name) / "old.sqlite"
         c = connect(path)
         migrate(c, [(1, APP_STATE_V1)])
-        self.assertEqual(migrate(c, APP_STATE_MIGRATIONS), [2])
+        self.assertEqual(migrate(c, APP_STATE_MIGRATIONS), [2, 3])
         self.assertEqual(c.execute("SELECT count(*) FROM trade").fetchone()[0], 0)
         c.close()
 

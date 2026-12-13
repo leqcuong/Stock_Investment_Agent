@@ -18,8 +18,12 @@ from ai_stock_scanner.holdings.monitor import monitor_holdings
 from ai_stock_scanner.holdings.report import render_report
 from ai_stock_scanner.ingest.calendar_sync import sync_calendar
 from ai_stock_scanner.ingest.refresh import CRAWL_DELAY_S, refresh
-from ai_stock_scanner.ingest.sessions import closed_dates, freshness_report, render_freshness
-from ai_stock_scanner.storage.db import MigrationError, init_database, sqlite_wal_reset_safe
+from ai_stock_scanner.ingest.sessions import VN_TZ, closed_dates, freshness_report, render_freshness
+from ai_stock_scanner.plans import store as plan_store
+from ai_stock_scanner.plans.build import build_plans
+from ai_stock_scanner.plans.entry import ScanFileError
+from ai_stock_scanner.plans.report import render_build, render_list, render_plan
+from ai_stock_scanner.storage.db import MigrationError, connect, init_database, sqlite_wal_reset_safe
 from ai_stock_scanner.storage.schema import APP_STATE_MIGRATIONS, SCANNER_MIGRATIONS
 
 
@@ -167,7 +171,16 @@ def cmd_trade(args) -> int:
     app = _app_db(settings)
     try:
         common = dict(known_symbols=_symbols(settings), closed_dates=closed_dates(settings.scanner_db))
-        if args.action == "add":
+        if args.action == "add" and args.plan:
+            plan, status = _plan_and_status(settings, app, args.plan)
+            r = hc.record_fill(app, plan, status=status, ticker=args.ticker, trade_date=args.date, quantity=args.qty,
+                               price_vnd=args.price, fee_vnd=args.fee, note=args.note, allow_unknown_ticker=args.allow_unknown, **common)
+            print(f"recorded trade {r.trade_id} against plan {plan['plan_key']}")
+            for d in r.deviations:
+                print(f"  deviation {d['code']}: {d['detail']}")
+            print("  stop and time exit saved for monitoring" if r.plan_seeded else
+                  f"  stop NOT saved ({r.seed_error}). Set one with: ai-scanner plan --ticker {plan['ticker']} --stop <VND>")
+        elif args.action == "add":
             tid = hc.add_trade(app, ticker=args.ticker, side=args.side, trade_date=args.date, quantity=args.qty,
                                price_vnd=args.price, fee_vnd=args.fee, tax_vnd=args.tax, note=args.note,
                                allow_unknown_ticker=args.allow_unknown, **common)
@@ -185,6 +198,70 @@ def cmd_trade(args) -> int:
                 print(f"{t.trade_id:>4} {t.trade_date} {t.side:<4} {t.ticker:<6} {t.quantity:>8,} @ {t.price_vnd:>9,}"
                       f"  fee {t.fee_vnd if t.fee_vnd is not None else '-'}  tax {t.tax_vnd if t.tax_vnd is not None else '-'}"
                       + ("   VOIDED" if t.trade_id in voided else ""))
+    finally:
+        app.close()
+    return 0
+
+
+def _plan_and_status(settings, app, key: str):
+    """A saved buy plan and its derived status. Plans live in scanner.sqlite; the owner's outcomes live in app_state."""
+    if not settings.scanner_db.exists():
+        raise hc.CommandError("no buy plans have been saved yet (run `ai-scanner buy scan` first)")
+    sc = connect(settings.scanner_db, readonly=True)
+    try:
+        try:
+            plan = plan_store.load_plan(sc, key)
+        except sqlite3.DatabaseError as exc:
+            raise hc.CommandError("the buy-plan table is missing; run `ai-scanner init-db`") from exc
+    finally:
+        sc.close()
+    if plan is None:
+        raise hc.CommandError(f"no plan {key!r}; list them with `ai-scanner buy list`")
+    outcomes, fills = plan_store.owner_records(app)
+    return plan, plan_store.derive_status(plan, outcomes, fills, _now().astimezone(VN_TZ).date())
+
+
+def _latest_scan_file(settings) -> Path:
+    found = sorted((settings.resolved_data_dir() / "scans").glob("rs20_sma20_*.csv"))
+    if not found:
+        raise hc.CommandError("no scan file found in data/scans; run the baseline scan in the vnstock environment "
+                              "(scripts/scan/rs20_scan.py) or pass --file")
+    return found[-1]
+
+
+def cmd_buy(args) -> int:
+    settings = load_settings(args.config)
+    if args.action == "scan":
+        path = args.file or _latest_scan_file(settings)
+        res = build_plans(settings, path, _now(), save=not args.preview)
+        print(f"scan file: {path.name}")
+        print(render_build(res))
+        return 0
+    app = _app_db(settings)
+    try:
+        if args.action == "show":
+            plan, st = _plan_and_status(settings, app, args.key)
+            print(render_plan(plan, st))
+        elif args.action == "list":
+            if not settings.scanner_db.exists():
+                print("No buy plans saved.")
+                return 0
+            sc = connect(settings.scanner_db, readonly=True)
+            try:
+                rows = plan_store.latest_plans(sc)
+            except sqlite3.DatabaseError:
+                rows = []
+            finally:
+                sc.close()
+            outcomes, fills = plan_store.owner_records(app)
+            today = _now().astimezone(VN_TZ).date()
+            withs = [(p, plan_store.derive_status(p, outcomes, fills, today)) for p in rows]
+            print(render_list(withs if args.all else [x for x in withs if x[1] in ("ENTRY_SETUP", "FILLED")]))
+        else:                                                   # cancel | skip
+            plan, st = _plan_and_status(settings, app, args.key)
+            outcome = "CANCELLED" if args.action == "cancel" else ("SKIPPED_GAP_UP" if args.gap_up else "SKIPPED_OTHER")
+            hc.record_plan_outcome(app, plan_key=plan["plan_key"], outcome=outcome, reason=args.reason)
+            print(f"{plan['plan_key']}: recorded {outcome}")
     finally:
         app.close()
     return 0
@@ -264,6 +341,7 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument("--fee", default=None, help="total fee in VND from the broker confirmation (omit if unknown)")
     a.add_argument("--tax", default=None, help="sale tax in VND from the confirmation (sells only; omit if unknown)")
     a.add_argument("--note", default=None)
+    a.add_argument("--plan", default=None, help="buy plan id (from `buy list`): links the fill, shows deviations, saves the stop")
     a.add_argument("--allow-unknown", action="store_true", help="accept a ticker missing from the symbol list")
     v = ts.add_parser("void")
     v.add_argument("trade_id", type=int)
@@ -275,6 +353,23 @@ def build_parser() -> argparse.ArgumentParser:
     i.add_argument("--allow-unknown", action="store_true")
     ts.add_parser("list")
     t.set_defaults(func=cmd_trade)
+    bu = sub.add_parser("buy", help="buy plans from the baseline scan: entry band, stop, size limit (setups for review, not orders)")
+    bu.add_argument("--config", type=Path, default=None)
+    bs = bu.add_subparsers(dest="action", required=True)
+    sc_ = bs.add_parser("scan", help="build plans from a baseline scan CSV (saved only if the data is current)")
+    sc_.add_argument("--file", type=Path, default=None, help="default: the newest data/scans/rs20_sma20_*.csv")
+    sc_.add_argument("--preview", action="store_true", help="show without saving")
+    ls = bs.add_parser("list", help="open and filled plans (--all for every plan)")
+    ls.add_argument("--all", action="store_true")
+    sh = bs.add_parser("show")
+    sh.add_argument("key")
+    for nm, text in (("cancel", "you decided not to place the order"), ("skip", "you did not buy (use --gap-up if the open was above the band)")):
+        x = bs.add_parser(nm, help=text)
+        x.add_argument("key")
+        x.add_argument("--reason", default=None)
+        if nm == "skip":
+            x.add_argument("--gap-up", action="store_true")
+    bu.set_defaults(func=cmd_buy)
     pl = sub.add_parser("plan", help="save the stop (and optional target / time exit) of a position")
     pl.add_argument("--config", type=Path, default=None)
     pl.add_argument("--ticker", required=True)
@@ -302,6 +397,6 @@ def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
     try:
         return args.func(args)
-    except (ConfigError, MigrationError, hc.CommandError) as exc:
+    except (ConfigError, MigrationError, hc.CommandError, ScanFileError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2

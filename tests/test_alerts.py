@@ -446,9 +446,9 @@ class TestRun(RunCase):
         text = self.run_scan().digest_text.lower()
         for word in ("top pick", "hot", "guarantee", "buy now", "sure", "must buy", "will rise"):
             self.assertNotIn(word, text)
-        for needle in ("analysis only", "no order is placed", "experimental", "not available in this build", "backup"):
+        for needle in ("analysis only", "no order is placed", "experimental", "says nothing about the market", "backup"):
             self.assertIn(needle, text)
-        self.assertLess(text.index("1. holdings needing review"), text.index("2. new conditional setups"))
+        self.assertLess(text.index("1. holdings needing review"), text.index("2. conditional buy setups"))
 
 
 if __name__ == "__main__":

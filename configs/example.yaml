@@ -4,7 +4,9 @@ mode: paper              # analysis and alerts only; orders are placed by hand
 data_dir: data           # market_daily.sqlite (crawl cache), scanner.sqlite, app_state.sqlite
 account:
   equity_vnd: null       # not supplied yet: no personalised quantities are issued (A16)
-  cash_vnd: null
+  cash_vnd: null         # settled cash you can spend today
+  debt_vnd: null         # 0 = no margin debt; null = unknown (sizing cannot be assessed)
+  as_of: null            # YYYY-MM-DD the figures were read; missing or older than 3 days = stale
 alerts:
   channel: inbox         # local inbox and daily digest; no external channel is configured
 vnstock:
@@ -14,3 +16,16 @@ sell_rules:              # EXPERIMENTAL defaults: not validated by any research 
   trail_atr_multiple: 3.0
   trail_activation_r: 1.0
   target_r_multiple: 2.0 # used only when a plan names no target
+sizing:                  # buy-plan size limits (R10 4.1). Fee and tax rates are PLACEHOLDERS: enter your broker's tariff.
+  risk_per_trade: 0.005  # planned loss incl. costs, share of equity
+  stress_per_trade: 0.01
+  heat_cap: 0.015
+  joint_cap: 0.03
+  name_cap: 0.10
+  sector_cap: 0.20
+  fee_buy_rate: 0.0015
+  fee_sell_rate: 0.0015
+  tax_rate: 0.001        # sale tax; the rate is not verified against current law
+  min_percentile: 90
+  max_candidates: 5
+  stop_atr_multiple: 2.0 # EXPERIMENTAL default stop: entry - m x ATR%, clipped to 3-12%

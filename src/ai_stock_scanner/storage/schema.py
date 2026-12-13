@@ -227,3 +227,58 @@ FROM holding_state_log l JOIN (SELECT ticker, MAX(log_id) AS m FROM holding_stat
 """)
 
 SCANNER_MIGRATIONS = [(1, SCANNER_V1), (2, SCANNER_V2)]
+
+
+# ---------------------------------------------------------------------------------------------- scanner v3 (S4)
+# A buy plan is a conditional setup for review, not an order. It is immutable: a changed input creates a new revision
+# (rev) instead of editing the old row, and the plan that was shown stays reproducible from its stored inputs.
+# Whether the owner filled, skipped or cancelled it lives in app_state (the owner's records); "expired" is derived.
+SCANNER_V3 = _fmt("""
+CREATE TABLE entry_plan(
+  plan_id INTEGER PRIMARY KEY AUTOINCREMENT,
+  plan_key TEXT NOT NULL UNIQUE,
+  ticker TEXT NOT NULL CHECK(ticker GLOB '[A-Z0-9]*' AND length(ticker) BETWEEN 2 AND 12),
+  signal_session TEXT NOT NULL CHECK(signal_session GLOB '@DATE'),
+  rev INTEGER NOT NULL CHECK(rev >= 0),
+  content_hash TEXT NOT NULL,
+  baseline TEXT NOT NULL,
+  exchange TEXT,
+  signal_close_vnd INTEGER NOT NULL CHECK(signal_close_vnd > 0),
+  entry_session TEXT NOT NULL CHECK(entry_session GLOB '@DATE'),
+  entry_cap_vnd INTEGER NOT NULL CHECK(entry_cap_vnd > 0),
+  floor_vnd INTEGER NOT NULL, ceiling_vnd INTEGER NOT NULL,
+  stop_vnd INTEGER CHECK(stop_vnd IS NULL OR stop_vnd > 0),
+  time_exit_session TEXT CHECK(time_exit_session IS NULL OR time_exit_session GLOB '@DATE'),
+  time_exit_sessions INTEGER,
+  sizing_json TEXT NOT NULL,
+  evidence_json TEXT NOT NULL,
+  data_cutoff TEXT,
+  created_at TEXT NOT NULL CHECK(created_at GLOB '@TS'),
+  UNIQUE(ticker, signal_session, rev));
+CREATE INDEX ix_entry_plan_session ON entry_plan(entry_session, ticker, rev);
+""" + _immutable("ep", "entry_plan", "entry_plan", ("plan_id",)))
+
+SCANNER_MIGRATIONS = [(1, SCANNER_V1), (2, SCANNER_V2), (3, SCANNER_V3)]
+
+
+# ---------------------------------------------------------------------------------------------- app_state v3 (S4)
+# What the owner did with a plan. plan_key names a row of scanner.sqlite:entry_plan (no cross-file foreign key).
+# A fill is a normal trade plus a link row that stores how the fill deviated from the plan.
+APP_STATE_V3 = _fmt("""
+CREATE TABLE plan_outcome(
+  outcome_id INTEGER PRIMARY KEY AUTOINCREMENT,
+  plan_key TEXT NOT NULL,
+  outcome TEXT NOT NULL CHECK(outcome IN ('CANCELLED','SKIPPED_GAP_UP','SKIPPED_OTHER')),
+  reason TEXT,
+  created_at TEXT NOT NULL CHECK(created_at GLOB '@TS'));
+CREATE INDEX ix_plan_outcome ON plan_outcome(plan_key, outcome_id);
+""" + _immutable("po", "plan_outcome", "plan_outcome", ("outcome_id",)) + """
+CREATE TABLE trade_plan_link(
+  trade_id INTEGER PRIMARY KEY REFERENCES trade(trade_id),
+  plan_key TEXT NOT NULL,
+  deviations_json TEXT NOT NULL,
+  created_at TEXT NOT NULL CHECK(created_at GLOB '@TS'));
+CREATE INDEX ix_tpl_plan ON trade_plan_link(plan_key);
+""" + _immutable("tpl", "trade_plan_link", "trade_plan_link", ("trade_id",)))
+
+APP_STATE_MIGRATIONS = [(1, APP_STATE_V1), (2, APP_STATE_V2), (3, APP_STATE_V3)]

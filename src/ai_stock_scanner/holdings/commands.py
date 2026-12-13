@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import csv
 import datetime as dt
+import json
 import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
@@ -86,8 +87,9 @@ def _check_trade(conn, *, ticker, side, trade_date, quantity, price_vnd, fee_vnd
 
 def add_trade(conn: sqlite3.Connection, *, ticker, side, trade_date, quantity, price_vnd, fee_vnd=None, tax_vnd=None,
               note=None, source="manual", known_symbols=None, closed_dates=frozenset(), now=None,
-              allow_unknown_ticker=False) -> int:
-    """Record a fill the owner actually made. Prices are whole VND per share (e.g. 25450, not 25.45)."""
+              allow_unknown_ticker=False, plan_link: tuple[str, list] | None = None) -> int:
+    """Record a fill the owner actually made. Prices are whole VND per share (e.g. 25450, not 25.45).
+    `plan_link=(plan_key, deviations)` stores, in the same transaction, which buy plan this fill belongs to."""
     conn.execute("BEGIN IMMEDIATE")
     try:
         t = _check_trade(conn, ticker=_ticker(ticker), side=str(side).upper(), trade_date=_date(str(trade_date)),
@@ -99,6 +101,9 @@ def add_trade(conn: sqlite3.Connection, *, ticker, side, trade_date, quantity, p
                      "VALUES(?,?,?,?,?,?,?,?,?,?)", (t.ticker, t.side, t.trade_date.isoformat(), t.quantity, t.price_vnd,
                                                      t.fee_vnd, t.tax_vnd, source, note, utc_z(now or dt.datetime.now(dt.timezone.utc))))
         trade_id = conn.execute("SELECT max(trade_id) FROM trade").fetchone()[0]
+        if plan_link:
+            conn.execute("INSERT INTO trade_plan_link(trade_id,plan_key,deviations_json,created_at) VALUES(?,?,?,?)",
+                         (trade_id, plan_link[0], json.dumps(plan_link[1]), utc_z(now or dt.datetime.now(dt.timezone.utc))))
         conn.execute("COMMIT")
         return trade_id
     except Exception:
@@ -156,6 +161,84 @@ def set_broker_position(conn: sqlite3.Connection, *, ticker, as_of, quantity, se
     conn.execute("INSERT INTO broker_position(ticker,as_of,quantity,sellable_quantity,created_at) VALUES(?,?,?,?,?)",
                  (_ticker(ticker), d.isoformat(), q, s, utc_z(now or dt.datetime.now(dt.timezone.utc))))
     return conn.execute("SELECT max(snap_id) FROM broker_position").fetchone()[0]
+
+
+PLAN_OUTCOMES = {"cancel": "CANCELLED", "skip-gap": "SKIPPED_GAP_UP", "skip": "SKIPPED_OTHER"}
+
+
+def record_plan_outcome(conn: sqlite3.Connection, *, plan_key: str, outcome: str, reason: str | None = None, now=None) -> None:
+    """Record that a plan was cancelled or skipped (SKIPPED_GAP_UP = the open was above the band, so no chasing).
+    Refused once a live fill is linked to it: a filled plan is not cancellable, void the trade first."""
+    if outcome not in PLAN_OUTCOMES.values():
+        raise CommandError(f"outcome must be one of {sorted(PLAN_OUTCOMES.values())}")
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        if conn.execute("SELECT 1 FROM trade_plan_link l WHERE l.plan_key=? AND l.trade_id NOT IN (SELECT trade_id FROM trade_void)",
+                        (plan_key,)).fetchone():
+            raise CommandError("this plan already has a recorded fill")
+        conn.execute("INSERT INTO plan_outcome(plan_key,outcome,reason,created_at) VALUES(?,?,?,?)",
+                     (plan_key, outcome, (reason or "").strip() or None, utc_z(now or dt.datetime.now(dt.timezone.utc))))
+        conn.execute("COMMIT")
+    except Exception:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+
+
+def fill_deviations(plan: dict, *, ticker: str, side: str, trade_date: dt.date, quantity: int, price_vnd: int) -> list[dict]:
+    """How a real fill differs from the plan it is recorded against. A deviation is information, not an error, except
+    a wrong ticker or side, or a fill dated before the plan existed. The journal keeps these for the review."""
+    if ticker != plan["ticker"]:
+        raise CommandError(f"plan {plan['plan_key']} is for {plan['ticker']}, not {ticker}")
+    if side != "BUY":
+        raise CommandError("a buy plan can only be linked to a BUY")
+    if trade_date <= dt.date.fromisoformat(plan["signal_session"]):
+        raise CommandError(f"the fill date {trade_date} is not after the plan's signal session {plan['signal_session']}")
+    out = []
+    if trade_date.isoformat() != plan["entry_session"]:
+        out.append({"code": "DIFFERENT_SESSION", "detail": f"planned {plan['entry_session']}, filled {trade_date}"})
+    if price_vnd > plan["entry_cap_vnd"]:
+        out.append({"code": "PRICE_ABOVE_CAP", "detail": f"filled {price_vnd:,}, cap {plan['entry_cap_vnd']:,}"})
+    if plan["stop_vnd"] is not None and price_vnd <= plan["stop_vnd"]:
+        out.append({"code": "FILLED_AT_OR_BELOW_STOP", "detail": f"filled {price_vnd:,}, stop {plan['stop_vnd']:,}"})
+    pers = plan["sizing"]["personal"]
+    if pers["status"] == "OK" and pers["q_allowed"] is not None and quantity > pers["q_allowed"]:
+        out.append({"code": "OVER_SIZED", "detail": f"bought {quantity:,}, sized {pers['q_allowed']:,}"})
+    elif pers["status"] != "OK":
+        out.append({"code": "SIZE_NOT_ASSESSED", "detail": f"sizing was {pers['status']}; no size limit was checked"})
+    return out
+
+
+@dataclass
+class FillResult:
+    trade_id: int
+    deviations: list[dict]
+    plan_seeded: bool
+    seed_error: str | None = None
+
+
+def record_fill(conn: sqlite3.Connection, plan: dict, *, status: str, ticker, trade_date, quantity, price_vnd, fee_vnd=None,
+                note=None, known_symbols=None, closed_dates=frozenset(), now=None, allow_unknown_ticker=False) -> FillResult:
+    """Record a BUY against a saved buy plan: the trade, the link with its deviations (one transaction), then the holding
+    plan (stop and time exit) seeded from the buy plan. If the fill is at or below the planned stop the seed is refused and
+    the owner is told to set a stop by hand: a fill is never rejected for that."""
+    if status in ("CANCELLED", "SKIPPED_GAP_UP", "SKIPPED_OTHER"):
+        raise CommandError(f"plan {plan['plan_key']} was recorded as {status}; it cannot take a fill")
+    if status == "SUPERSEDED":
+        raise CommandError(f"plan {plan['plan_key']} was replaced by a newer revision; use the newer plan")
+    t, d = _ticker(ticker), _date(str(trade_date))
+    q, px = _int(quantity, "quantity", 1), _int(price_vnd, "price", 1)
+    dev = fill_deviations(plan, ticker=t, side="BUY", trade_date=d, quantity=q, price_vnd=px)
+    tid = add_trade(conn, ticker=t, side="BUY", trade_date=d.isoformat(), quantity=q, price_vnd=px, fee_vnd=fee_vnd, note=note,
+                    known_symbols=known_symbols, closed_dates=closed_dates, now=now, allow_unknown_ticker=allow_unknown_ticker,
+                    plan_link=(plan["plan_key"], dev))
+    pos = replay(load_trades(conn)).get(t)
+    try:
+        set_plan(conn, ticker=t, stop_vnd=plan["stop_vnd"], time_exit_sessions=plan["time_exit_sessions"],
+                 note=f"seeded from {plan['plan_key']}", avg_cost_vnd=pos.avg_cost_vnd if pos and pos.quantity else None, now=now)
+    except CommandError as exc:
+        return FillResult(tid, dev, False, str(exc))
+    return FillResult(tid, dev, True)
 
 
 def ack_events(conn: sqlite3.Connection, event_keys: list[str], now=None) -> int:

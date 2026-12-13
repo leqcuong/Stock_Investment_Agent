@@ -1,6 +1,6 @@
 # AI_Stock_Scanner — User Manual
 
-Version for build S3 (2026-12-13). Covers what works today and says plainly what does not yet.
+Version for build S4 (2026-12-13). Covers what works today and says plainly what does not yet.
 
 ## 1. What this tool is, and is not
 
@@ -25,7 +25,7 @@ Three limits to keep in mind every day:
 | Data freshness report and exchange calendar | **Works** |
 | **Refreshing prices from the internet** | **Blocked**: the installed vnstock library is rejected by its licence server. Your newest prices are from **2026-11-05**. Until this is resolved, every position will show as stale (see section 8) |
 | Saved alerts, daily digest, local inbox (`run`, `digest`, `inbox`) | **Works**. Alerts appear only in this tool's inbox: there is no phone, email or chat delivery, because you have not chosen a channel |
-| Buy plans for new stocks, position sizing | Not built yet (S4) |
+| Buy plans from the baseline scan: entry band, default stop, time exit, size limit, record the fill against the plan (`buy ...`) | **Works**, with limits: the scan itself still runs separately, and a personal size needs your equity (section 5c) |
 | Dashboard screens, scheduler, backups | Not built yet (S5) |
 
 ## 3. Opening the tool
@@ -167,6 +167,46 @@ What to expect:
 - **`ais run --auto`** is for a future scheduler; you do not need it.
 - The digest has four parts: holdings needing review (never capped), new conditional setups (**not available yet**: an empty section says nothing about the market), changes since the last digest, and data quality (stale prices, blocked refresh, missing broker confirmation, backup reminder).
 
+## 5c. Buying: plans, size limits and recording the fill
+
+A **buy plan** is a *conditional setup for you to review*. It is not an order and not advice. It comes from the baseline ranking (the RS20 scan: 20-day return against VNINDEX, percentile at least 90, close above its 20-day average; at most 5 names, best score first). The ranking is an observation from a frozen rule; no research has shown that it predicts returns after costs. Every plan lists reasons *not* to act.
+
+**Step 1: get a fresh scan file.** The ranking runs in the vnstock environment (`scripts\scan\rs20_scan.py`) and writes `data\scans\rs20_sma20_YYYY-MM-DD.csv`. The date in the file name is the signal session. This tool only reads that file; it does not run the scan for you yet.
+
+**Step 2: build the plans.**
+
+```
+ai-scanner buy scan            # newest file in data\scans; saves the plans if the data is current
+ai-scanner buy scan --preview  # show only, save nothing
+```
+
+Each plan shows: the entry session (the next trading day), the **limit cap** (1.02 x the signal close, rounded down to the tick, inside the exchange band), the band, a **default stop** (the cap minus 2 x ATR%, between 3% and 12% - **experimental**, replace it if you have a better level), the time-exit date, and the **size limit**.
+
+**Stale data is refused.** If the scan is not for the latest session, or the local prices are stale (today they are, see section 8), the plans are shown under `STALE_INPUT - PREVIEW ONLY` and **nothing is saved**.
+
+**Step 3: read the size limit.** It is the *most* you could buy under your own limits (defaults: planned loss at most 0.5% of equity, stress loss at most 1%, one name at most 10%, one theme at most 20%, total open risk at most 1.5%, joint stress at most 3%, your cash, and 0.1% of the 20-day median volume). It is a ceiling, not a target.
+
+- **Your equity is not set**, so today it says *cannot be assessed* and shows **examples only** at 100m, 500m and 2,000m VND. Those are not your size.
+- For a personal limit add to your settings file (section 10): `account:` with `equity_vnd`, `cash_vnd`, `debt_vnd` and `as_of`. All four are needed. A missing `as_of`, or one older than 3 days, makes the size *cannot be assessed* again instead of guessing. Use `debt_vnd: 0` if you have no margin debt.
+- *Cannot be assessed* is never the same as zero. A size of **0** means a limit is known to be used up (for example you already hold the name).
+- Fee and tax rates in the size are **placeholders** (0.15% each way, 0.1% sale tax) until you enter your broker's tariff under `sizing:`. The 4% / 6% drawdown brake is **not active** (the tool has no equity history).
+
+**Step 4: decide and record.**
+
+```
+ai-scanner buy list                                   # open plans and their ids
+ai-scanner buy show "AAA|2026-12-14|r0"
+ai-scanner trade add --ticker AAA --side buy --date 2026-12-15 --qty 300 --price 127000 --fee 190000 --plan "AAA|2026-12-14|r0"
+ai-scanner buy skip "AAA|2026-12-14|r0" --gap-up      # the open was above the band: no chasing
+ai-scanner buy cancel "AAA|2026-12-14|r0" --reason "changed my mind"
+```
+
+`trade add --plan` records your real fill, links it to the plan, **prints how it deviated** (filled above the cap, on a different day, above the size limit, or no size limit was checked), and **saves the plan's stop and time exit** so the holdings monitor and alerts start protecting the position. If the fill is at or below the planned stop, the trade is still recorded but the stop is not saved: set one yourself with `plan`.
+
+A plan that is not filled in its entry session **expires** (a day order does not carry over). Plans still open appear in the digest under "Conditional buy setups for the next session".
+
+**Fixing a wrong fill:** `trade void ID --reason ".."` reopens the plan.
+
 ## 6. The settlement rule (why shares are "not sellable yet")
 
 On daily data the earliest **executable** sale of a lot is the **open of the third session after the trade session**. Example: bought Monday 2 November → first sellable open Thursday 5 November; bought Tuesday 3 November → Friday 6 November. Weekends and exchange holidays are skipped.
@@ -251,6 +291,18 @@ sell_rules:
   trail_atr_multiple: 3.0    # trailing stop = highest close since entry - 3 x ATR14
   trail_activation_r: 1.0    # trailing starts once the high is at least entry + 1R
   target_r_multiple: 2.0     # default target when a plan names none (null = off)
+account:                     # needed for a personal size limit (all four)
+  equity_vnd: 1000000000
+  cash_vnd: 1000000000       # settled cash you can spend
+  debt_vnd: 0
+  as_of: 2026-12-14          # the day you read them; older than 3 days = stale
+sizing:                      # limits and costs (defaults shown; fee and tax are placeholders)
+  risk_per_trade: 0.005
+  fee_buy_rate: 0.0015
+  fee_sell_rate: 0.0015
+  tax_rate: 0.001
+  min_percentile: 90
+  max_candidates: 5
 ```
 
 "R" is your risk per share: average cost minus your stop. The file may not contain secrets (keys, tokens, passwords); the tool refuses it. Environment variables starting `AIS_` override the file.
@@ -272,7 +324,9 @@ Nothing is sent anywhere: no account, no cloud, no broker login. Do not paste an
 - **SQLite build** on this machine predates a fix for a rare database-corruption bug. The design (one writer per file) lowers the risk; do not run two copies of the tool writing at once.
 - **Corporate actions** on holdings are not applied automatically.
 - **Prices are adjusted-only** and unverified against raw prices.
-- **No sale-tax or fee rates** are built in; enter what your broker charged.
+- **Recorded trades use only the fee and tax you enter.** The *size limit* uses placeholder rates (0.15% each way, 0.1% sale tax) that you should replace with your broker's tariff; the sale-tax rate is unverified.
+- **The baseline scan is not run by this tool yet**: you run it in the vnstock environment and the tool reads the CSV.
+- **Buy-plan stops and sizes are experimental defaults.** The stop is a volatility rule, not a validated level; sizes assume cash is settled and no pending broker orders, and use the ICB level-2 code as the sector.
 - **2 January 2026** is marked closed in the calendar from missing bars alone, not an official notice.
 - **Trailing stop and default target** are experimental.
 - **Alerts reach only the in-app inbox.** There is no push to a phone: you must run `ais inbox` or `ais run`. External channels (email, Zalo, Telegram) are not configured and not built.
@@ -287,6 +341,10 @@ Nothing is sent anywhere: no account, no cloud, no broker login. Do not paste an
 | `digest [--session D]` | Show the latest (or a given session's) digest |
 | `inbox [--all]` / `inbox ack all` / `inbox ack EVENT_ID` | Unread alerts / mark read |
 | `holdings` | Status of every open position (read-only) |
+| `buy scan [--file F] [--preview]` | Build buy plans from the baseline scan CSV (saved only if the data is current) |
+| `buy list [--all]` / `buy show ID` | Open plans / one plan with its reasons |
+| `buy cancel ID` / `buy skip ID [--gap-up]` | Record that you did not buy |
+| `trade add ... --plan ID` | Record a fill against a plan; saves its stop and time exit |
 | `trade add --ticker T --side buy\|sell --date D --qty N --price P [--fee F] [--tax X] [--note ..]` | Record a fill |
 | `trade list` / `trade void ID --reason ".."` / `trade import FILE [--dry-run]` | Review, cancel, bulk-add |
 | `plan --ticker T --stop P [--target P] [--time-exit N] [--note ..]` | Save the stop and exits |

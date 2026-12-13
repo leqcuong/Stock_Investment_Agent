@@ -5,6 +5,7 @@ replaced by a guess. Secrets are refused in the file: they belong in Windows Cre
 """
 from __future__ import annotations
 
+import datetime as dt
 import re
 from pathlib import Path
 from typing import Literal
@@ -27,7 +28,9 @@ class _Strict(BaseModel):
 
 class Account(_Strict):
     equity_vnd: int | None = Field(default=None, ge=0)   # None: unknown, no personalised sizing
-    cash_vnd: int | None = Field(default=None, ge=0)
+    cash_vnd: int | None = Field(default=None, ge=0)      # settled cash you can spend today
+    debt_vnd: int | None = Field(default=None, ge=0)      # 0 = declared debt-free; None = unknown (sizing cannot be assessed)
+    as_of: dt.date | None = None                          # the day equity and cash were read; older than 3 days = stale
 
 
 class Vnstock(_Strict):
@@ -49,6 +52,30 @@ class SellRules(_Strict):
     stale_broker_sessions: int = Field(default=5, ge=1)         # a broker snapshot older than this is not used to cap sellable
 
 
+class Sizing(_Strict):
+    """Per-trade risk limits (R10 4.1, handoff 11) and the cost model. Fee and tax rates are PLACEHOLDERS until the owner
+    enters the real broker tariff and confirms the sale-tax rule (R03: 0.1% is a labelled assumption, not verified law)."""
+    risk_per_trade: float = Field(default=0.005, gt=0, le=0.05)       # planned loss incl. costs, share of equity
+    stress_per_trade: float = Field(default=0.01, gt=0, le=0.1)       # loss under the stress shock
+    heat_cap: float = Field(default=0.015, gt=0, le=0.2)              # all open stop-risk together
+    joint_cap: float = Field(default=0.03, gt=0, le=0.3)              # all stress losses together
+    name_cap: float = Field(default=0.10, gt=0, le=1)
+    sector_cap: float | None = Field(default=0.20, gt=0, le=1)        # None switches the theme limit off
+    participation: float = Field(default=0.001, gt=0, le=0.05)        # share of the 20-day median volume
+    fee_buy_rate: float = Field(default=0.0015, ge=0, le=0.02)        # placeholder: broker tariff not entered
+    fee_sell_rate: float = Field(default=0.0015, ge=0, le=0.02)
+    tax_rate: float = Field(default=0.001, ge=0, le=0.02)             # placeholder: sale tax, unverified
+    min_fee_vnd: int = Field(default=0, ge=0)
+    gap_allowance: float = Field(default=0.025, ge=0, le=0.3)         # extra loss below the stop for an overnight gap
+    vol_multiple: float = Field(default=3.0, gt=0, le=10)             # stress shock = max(3 limit-down days, m*sigma*sqrt(10))
+    stop_atr_multiple: float = Field(default=2.0, gt=0, le=10)        # EXPERIMENTAL default stop: entry - m x ATR%
+    stop_min_pct: float = Field(default=0.03, gt=0, lt=1)             # ... clipped to this range
+    stop_max_pct: float = Field(default=0.12, gt=0, lt=1)
+    reference_equities_vnd: list[int] = Field(default_factory=lambda: [100_000_000, 500_000_000, 2_000_000_000])
+    max_candidates: int = Field(default=5, ge=1, le=20)
+    min_percentile: float = Field(default=90.0, ge=0, le=100)
+
+
 class Alerts(_Strict):
     channel: Literal["inbox"] = "inbox"                    # no external channel until the owner picks one
 
@@ -62,6 +89,7 @@ class Settings(BaseSettings):
     alerts: Alerts = Alerts()
     vnstock: Vnstock = Vnstock()
     sell_rules: SellRules = SellRules()
+    sizing: Sizing = Sizing()
 
     @classmethod
     def settings_customise_sources(cls, settings_cls, init_settings: PydanticBaseSettingsSource,
