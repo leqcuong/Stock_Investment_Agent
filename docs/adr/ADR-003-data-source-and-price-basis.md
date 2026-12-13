@@ -1,6 +1,6 @@
 # ADR-003 — vnstock Community is the primary data source; prices are adjusted-only and raw prices are rebuilt from a versioned corporate-action table
 
-- **Status:** Proposed 2026-12-13 (Tech Lead synthesis of R02 and R09). **This is the G1 decision**: the owner descoped R01 (TCBS), so there is no other validated source. Awaiting owner acceptance.
+- **Status:** Proposed 2026-12-13, accepted by the owner 2026-12-13 (Tech Lead synthesis of R02 and R09). **This is the G1 decision**: the owner descoped R01 (TCBS), so there is no other validated source.
 - **Related:** [ADR-001](ADR-001-vnstock-backfill.md) (backfill, 10 s pacing), [R02](../../research/findings/R02_findings.md) Addenda A–F, [R09](../../research/findings/R09_findings.md) R-PX-*, [docs/data_capabilities.md](../data_capabilities.md), [synthesis](../synthesis/SYNTHESIS.md) C11, C17.
 
 ## Context

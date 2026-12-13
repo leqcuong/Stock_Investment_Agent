@@ -1,6 +1,6 @@
 # ADR-002 — Build the execution simulator, the purged splitter and the model registry in-house; adopt only LightGBM and scikit-learn
 
-- **Status:** Proposed 2026-11-07 (Tech Lead synthesis of R04; awaiting owner acceptance). Not a G2 decision: no framework is adopted as the core.
+- **Status:** Accepted by the owner 2026-12-13 (proposed 2026-11-07, Tech Lead synthesis of R04). Not a G2 decision: no framework is adopted as the core.
 - **Deciders:** project owner; research input from `research/findings/R04_findings.md`
 
 ## Context

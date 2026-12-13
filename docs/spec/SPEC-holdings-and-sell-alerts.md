@@ -1,0 +1,100 @@
+# SPEC — Buy plans, holdings tracking and sell-point alerts (Phase 1, end-of-day, manual execution)
+
+- **Status:** Draft 2026-12-13. Owner answers recorded in §2. No code written.
+- **Builds on:** ADR-001 to ADR-011, [SYNTHESIS](../synthesis/SYNTHESIS.md), handoff §10 (states, delivery), §11 (risk), §12 (screens), §13 (work packages).
+- **Nature:** analysis and alerts only. Orders are placed by the owner at the broker by hand. Nothing here is a recommendation or a promise of a turning point.
+
+## 1. Scope and assumptions
+
+1. One user, long-only cash account, no new borrowing, orders placed manually.
+2. End-of-day cadence on a Windows laptop; the scheduled task is a nudge and nothing runs while logged off (ADR-005).
+3. Fills are typed or imported by the owner; there is no broker API.
+4. Account equity is **not yet supplied**. Until it is, personalised quantities are not issued (handoff §2, A16): only plan ratios and a labelled `hypothetical(E_ref)` size on the grid VND 100m / 500m / 2bn.
+5. Alert delivery starts with the local inbox and daily digest. No external channel is configured.
+
+## 2. Owner decisions recorded 2026-12-13
+
+| # | Question | Answer | Effect |
+|---|---|---|---|
+| 1 | Equity range | Not sure | Assumption 4 above; sizing stays hypothetical until supplied |
+| 2 | ADR-001/002/003 | Accepted | ADR-002 and ADR-003 marked Accepted; G1 cleared (vnstock primary) |
+| 3 | Target and trailing rules | Ship defaults flagged experimental | See §4.3 |
+| 4 | Alert channel | "yes", no channel named | Inbox and digest only; channel stays open |
+| 5 | Backup and logged-off | "yes", no destination named | Logged-off limitation accepted; **backup destination still needed before S5** |
+
+## 3. Workflows
+
+**A. Buy.** The scan produces a saved plan: next-session ATO entry band (HOSE), stop (invalidation), time exit at the open of session t+11, expiry, and the sizing result with its binding constraint. Open above the band: `SKIP_GAP_UP`, no chasing. The owner records "bought N at P on D"; that creates a lot linked to the plan and journals any deviation. A candidate is shown as "for review" with its counter-arguments, never as advice or a probability.
+
+**B. Track.** Ledger of lots (quantity, cost including fees, acquisition date, sellable quantity per ADR-009 settlement). A daily monitor stores mark, net P&L (fees and tax in the ledger only), distance to stop, days held, R-multiple. Stale or missing bars give `INSUFFICIENT_DATA`.
+
+**C. Sell alerts (end-of-day).** See §4.
+
+**D. Journal.** Plan, fill, deviation, outcome, notes; saved before the outcome is known.
+
+## 4. Sell-alert rules
+
+### 4.1 Triggers
+
+| Condition (evaluated on the close) | State | Severity |
+|---|---|---|
+| Close at or below the plan stop | `INVALIDATED` | HIGH |
+| Trailing stop breached | `EXIT_REVIEW` | HIGH |
+| Target or profit condition reached | `TAKE_PROFIT_REVIEW` | HIGH |
+| Time exit due (alert on the t+10 close, executes at the t+11 open) | `EXIT_REVIEW` | HIGH |
+| Stale data, missing bars or suspension | `INSUFFICIENT_DATA` | MEDIUM |
+| Name locked at the floor | label "no fill expected" | added to the above |
+
+### 4.2 Invariants
+
+- A HIGH holding alert is never suppressed because sellable quantity is zero (handoff §10.1).
+- Events are created inside the analysis transaction, keyed `kind|security|context|from>to|session_date|v<vintage>`, never by clock time (ADR-011).
+- A gap through a stop is assumed to fill at the next open, one tick adverse (ADR-009).
+- Catch-up runs are labelled LATE; `delivered_at` is the transport acknowledgement time only.
+- A synthetic alert is never delivered externally (database trigger).
+
+### 4.3 Experimental parameters (editable, flagged `EXPERIMENTAL`, not validated by any research track)
+
+Initial stop from the plan; trailing stop = max(stop, highest close since entry − N × ATR14) once profit ≥ 1R; target at a multiple of R. N and the multiples are config values to be tested in the ADR-009 simulator before the label is removed. Until then the digest states "experimental rule".
+
+## 5. Delivery slices
+
+| Slice | Delivers | Exit evidence |
+|---|---|---|
+| S0 Foundation | `pyproject`, config, DDL for the three SQLite files, labelled synthetic demo | One command runs the demo with no credentials |
+| S1 Data refresh | Daily incremental update, calendar from observed bars, freshness report | Refresh reports coverage; data no longer 5 weeks stale |
+| S2 Holdings and monitor | Fill import, lots, sellable quantity, monitor states | Correct states on fixtures |
+| S3 Alerts | Outbox, digest, inbox, triggers of §4 | Replay gives no duplicates; empty day still yields a digest |
+| S4 Buy plans | Plan lifecycle, sizing (ADR-010), fill recording | Plan expires or fills correctly |
+| S5 UI and scheduler | Overview, Holdings, Journal screens; scheduled run and catch-up; backup | Restore drill; laptop-asleep test |
+| S6 Paper pilot | 8–12 weeks of paper alerts and outcomes | Pilot report; no profitability claim |
+
+S2 and S3 precede S4: sell protection before new buy ideas.
+
+## 6. Files
+
+| File | Change |
+|---|---|
+| `pyproject.toml`, `configs/example.yaml` | New |
+| `src/ai_stock_scanner/` (`config`, `storage`, `providers`, `market/rules`, `policy`, `risk`, `alerts`, `ui`, `cli`) | New, per handoff §6 |
+| `scripts/scan/rs20_scan.py` | Untouched until a later slice; then tick and entry helpers move to `market/rules.py` and the script imports them. Its tests must stay green. |
+| `scripts/backfill/backfill.py`, `scripts/scan/qlib_pipeline.py` | Unchanged |
+| `tests/` | New tests per slice (§7) |
+| `docs/` | Handoff edits of SYNTHESIS §5 applied before S0 |
+
+## 7. Tests (written before the code, synthetic fixtures)
+
+- Alert replay creates no duplicate; a crash between send and acknowledgement gives at most one labelled re-send.
+- An empty scan still produces a digest (A25); a catch-up run is labelled LATE (A27); retries stop at the cap (A22).
+- Sizing without account state returns only `INVALID_PLAN` and ratios (A16).
+- A HIGH alert is created when sellable quantity is 0.
+- A synthetic alert cannot reach an external channel.
+- Tick, lot and band rounding on raw prices; gap through a stop fills at the open.
+- Look-ahead self-test: no feature uses data after the decision time.
+
+## 8. Risks and open items
+
+- The buy signal is weak (Rank IC about 0.07; sealed-holdout excess +0.67%, t = 1.5, gross of costs, not point-in-time). Show that wherever a candidate appears.
+- Prices are adjusted-only; settlement, sale tax and corporate-action handling carry unknowns (SYNTHESIS §7). P&L is an estimate.
+- End-of-day alerts cannot protect against an intraday crash or a floor lock.
+- Still open: equity, alert channel, backup destination, `vnstock status` check, corporate-action crawl permission.
