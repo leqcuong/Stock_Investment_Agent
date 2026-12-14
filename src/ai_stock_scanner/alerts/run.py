@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from ai_stock_scanner import __version__
 from ai_stock_scanner.alerts import digest as dg
 from ai_stock_scanner.alerts import outbox as ob
+from ai_stock_scanner.backup.service import backup_status
 from ai_stock_scanner.config import Settings
 from ai_stock_scanner.holdings.monitor import monitor_holdings
 from ai_stock_scanner.holdings.settlement import session_after
@@ -109,7 +110,8 @@ def run_scan(settings: Settings, *, now: dt.datetime, trigger: str = "manual", t
             dig = dg.build_digest(session=session, transitions=transitions, freshness=fresh, late=late,
                                   scheduled_for=scheduled.strftime("%Y-%m-%d %H:%M"),
                                   run_at=now.astimezone(VN_TZ).strftime("%Y-%m-%d %H:%M"), last_ingest=last_ingest,
-                                  untracked_broker=report.untracked_broker, setups=setups)
+                                  untracked_broker=report.untracked_broker, setups=setups,
+                                  backup=backup_status(settings, now))
             rec = ob.record_scan(scanner, run_id=run_id, session=session, vintage=vintage, transitions=transitions, digest=dig,
                                  operational=dg.operational_events(last_ingest, fresh), late=late, now=now)
             scanner.execute(

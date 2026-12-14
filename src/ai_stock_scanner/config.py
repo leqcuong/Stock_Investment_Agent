@@ -76,6 +76,15 @@ class Sizing(_Strict):
     min_percentile: float = Field(default=90.0, ge=0, le=100)
 
 
+class Backup(_Strict):
+    """Where verified copies of app_state.sqlite and scanner.sqlite go. Pick a folder on ANOTHER drive or a synced folder:
+    a copy on the same drive does not survive losing the disk. null = data/backups (same drive, and the status says so)."""
+    dir: Path | None = None
+    keep: int = Field(default=14, ge=1, le=365)                  # newest complete copies kept
+    max_age_hours: int = Field(default=36, ge=1)                 # older than this = STALE in the digest
+    min_interval_minutes: int = Field(default=60, ge=0)          # repeated runs inside this window do not copy again
+
+
 class Alerts(_Strict):
     channel: Literal["inbox"] = "inbox"                    # no external channel until the owner picks one
 
@@ -90,6 +99,7 @@ class Settings(BaseSettings):
     vnstock: Vnstock = Vnstock()
     sell_rules: SellRules = SellRules()
     sizing: Sizing = Sizing()
+    backup: Backup = Backup()
 
     @classmethod
     def settings_customise_sources(cls, settings_cls, init_settings: PydanticBaseSettingsSource,

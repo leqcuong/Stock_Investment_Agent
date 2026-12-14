@@ -11,7 +11,9 @@ from ai_stock_scanner import __version__
 from ai_stock_scanner.config import ROOT, ConfigError, load_settings
 from ai_stock_scanner.demo import render, run_demo
 from ai_stock_scanner.alerts.inbox import list_inbox, render_item
+from ai_stock_scanner import scheduling
 from ai_stock_scanner.alerts.run import is_late, latest_digest, run_scan
+from ai_stock_scanner.backup import service as bk
 from ai_stock_scanner.holdings import commands as hc
 from ai_stock_scanner.holdings.ledger import replay
 from ai_stock_scanner.holdings.monitor import monitor_holdings
@@ -109,6 +111,8 @@ def cmd_run(args) -> int:
         from ai_stock_scanner.ingest.sessions import expected_session
         trigger = "catch-up" if is_late(now, expected_session(now, closed_dates(settings.scanner_db)).isoformat(),
                                         closed_dates(settings.scanner_db)) else "scheduled"
+    if args.auto:
+        _auto_refresh(settings, now, trigger)
     r = run_scan(settings, now=now, trigger=trigger)
     if r.status == "busy":
         print(f"run: {r.message}")
@@ -118,6 +122,88 @@ def cmd_run(args) -> int:
     if r.digest_text and not args.quiet:
         print()
         print(r.digest_text)
+    if not args.no_backup and r.status != "busy":
+        b = bk.backup_now(settings, now)
+        print(f"backup: {b.status} - {b.message}" + (f" ({b.folder})" if b.folder and b.status == "ok" else ""))
+    return 0
+
+
+def _auto_refresh(settings, now, trigger) -> None:
+    """Scheduled runs try to top up prices first, best effort: a blocked or failed refresh never stops the analysis (the
+    digest then says the prices are stale)."""
+    from ai_stock_scanner.ingest.sessions import freshness_report
+    try:
+        if freshness_report(settings.crawl_db, now, closed_dates(settings.scanner_db)).status == "FRESH":
+            return
+        res = refresh(settings, now=now, trigger=trigger)
+        print(f"refresh: {res.status}" + (f" ({res.error_code})" if res.error_code else ""))
+    except Exception as exc:                                   # noqa: BLE001 - the analysis must still run
+        print(f"refresh: skipped ({type(exc).__name__})")
+
+
+def cmd_backup(args) -> int:
+    settings = load_settings(args.config)
+    now = _now()
+    if args.action == "now":
+        b = bk.backup_now(settings, now, force=args.force)
+        print(f"backup: {b.status} - {b.message}")
+        if b.folder:
+            print(f"  folder: {b.folder}")
+        for f in b.files:
+            print(f"  {f['name']}: {f['bytes']:,} bytes, sha256 {f['sha256'][:12]}..., {sum(f['rows'].values()):,} rows")
+        return 0 if b.status in ("ok", "skipped") else 1
+    if args.action == "status":
+        st = bk.backup_status(settings, now)
+        print(bk.footer_line(st))
+        print(f"  location: {bk.backup_root(settings)}" + (f"; {st['count']} copies kept" if st.get("count") else ""))
+        d = st.get("drill")
+        print("  restore drill: " + (f"passed {d['at']}" if d and d.get("passed") else
+                                      f"FAILED {d['at']}: {'; '.join(d['problems'][:2])}" if d else "never run (`backup drill`)"))
+        return 0
+    if args.action == "verify":
+        found = [{"folder": args.folder}] if args.folder else bk.list_backups(settings)[:1]
+        if not found:
+            print("No backup to verify.")
+            return 1
+        problems = bk.verify_backup(Path(found[0]["folder"]))
+        print("verify: " + ("OK - hashes, integrity and row counts match" if not problems else "PROBLEMS: " + "; ".join(problems)))
+        return 0 if not problems else 1
+    if args.action == "drill":
+        res = bk.restore_drill(settings, now, folder=args.folder)
+        print("restore drill: " + ("PASSED - the backup restores into a scratch folder, opens, migrates and has every row"
+                                   if res["passed"] else "FAILED - " + "; ".join(res["problems"])))
+        return 0 if res["passed"] else 1
+    if not args.apply:                                         # restore, preview
+        res = bk.restore_drill(settings, now, folder=args.folder)
+        print(("The backup verifies. " if res["passed"] else "The backup does NOT verify: " + "; ".join(res["problems"]) + ". ")
+              + "Nothing was changed. Add --apply to replace the live databases (the current files are moved aside, not deleted).")
+        return 0 if res["passed"] else 1
+    src = args.folder or (bk.list_backups(settings)[0]["folder"] if bk.list_backups(settings) else None)
+    if src is None:
+        raise hc.CommandError("no backup exists")
+    out = bk.restore_live(settings, Path(src), now)
+    print(f"restored {', '.join(out['restored'])}" + (f"; previous files moved to {out['moved_aside']}" if out["moved_aside"] else ""))
+    return 0
+
+
+def cmd_schedule(args) -> int:
+    if args.action == "status":
+        ok, detail = scheduling.task_status()
+        print(f"Task '{scheduling.TASK_NAME}': {detail}")
+        return 0 if ok else 1
+    exe = Path(sys.executable).with_name("ai-scanner.exe")
+    if not exe.exists():
+        raise hc.CommandError("ai-scanner.exe was not found next to this Python; install the package first (`pip install -e .`)")
+    xml = scheduling.task_xml(exe, ROOT, config=args.config.resolve() if args.config else None)
+    warn = scheduling.clock_warning()
+    if args.out:
+        scheduling.write_task_file(xml, args.out)
+        print(f"wrote {args.out}")
+        print(f'Register it yourself, in a normal (not administrator) terminal:\n  schtasks /Create /TN "{scheduling.TASK_NAME}" /XML "{args.out}"')
+    else:
+        print(xml)
+    if warn:
+        print("WARNING: " + warn, file=sys.stderr)
     return 0
 
 
@@ -315,6 +401,7 @@ def build_parser() -> argparse.ArgumentParser:
     ru.add_argument("--config", type=Path, default=None)
     ru.add_argument("--auto", action="store_true", help="scheduler mode: marks the run scheduled or catch-up")
     ru.add_argument("--quiet", action="store_true", help="do not print the digest")
+    ru.add_argument("--no-backup", action="store_true", help="skip the verified backup that normally follows a run")
     ru.set_defaults(func=cmd_run)
     dg_ = sub.add_parser("digest", help="show the latest end-of-day digest")
     dg_.add_argument("--config", type=Path, default=None)
@@ -385,6 +472,18 @@ def build_parser() -> argparse.ArgumentParser:
     b.add_argument("--qty", required=True)
     b.add_argument("--sellable", required=True)
     b.set_defaults(func=cmd_broker)
+    bkp = sub.add_parser("backup", help="verified copies of your records (now | status | verify | drill | restore)")
+    bkp.add_argument("--config", type=Path, default=None)
+    bkp.add_argument("action", choices=("now", "status", "verify", "drill", "restore"))
+    bkp.add_argument("folder", nargs="?", type=Path, default=None, help="a specific backup folder (default: the newest)")
+    bkp.add_argument("--force", action="store_true", help="copy even if a recent verified copy exists")
+    bkp.add_argument("--apply", action="store_true", help="restore: really replace the live databases")
+    bkp.set_defaults(func=cmd_backup)
+    sch = sub.add_parser("schedule", help="print the Windows Task Scheduler task (you register it) or query its status")
+    sch.add_argument("action", choices=("xml", "status"))
+    sch.add_argument("--out", type=Path, default=None, help="write the task file (UTF-16) instead of printing")
+    sch.add_argument("--config", type=Path, default=None, help="settings file the scheduled run should use")
+    sch.set_defaults(func=cmd_schedule)
     d = sub.add_parser("demo", help="run the labelled synthetic demo (no credentials, no real data)")
     d.add_argument("--dir", default=None, help="demo directory (default: data/demo)")
     d.set_defaults(func=cmd_demo)
@@ -397,6 +496,6 @@ def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
     try:
         return args.func(args)
-    except (ConfigError, MigrationError, hc.CommandError, ScanFileError) as exc:
+    except (ConfigError, MigrationError, hc.CommandError, ScanFileError, bk.BackupError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2

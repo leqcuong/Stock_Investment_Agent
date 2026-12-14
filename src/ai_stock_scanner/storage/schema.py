@@ -282,3 +282,16 @@ CREATE INDEX ix_tpl_plan ON trade_plan_link(plan_key);
 """ + _immutable("tpl", "trade_plan_link", "trade_plan_link", ("trade_id",)))
 
 APP_STATE_MIGRATIONS = [(1, APP_STATE_V1), (2, APP_STATE_V2), (3, APP_STATE_V3)]
+
+
+# ---------------------------------------------------------------------------------------------- scanner v4 (S5)
+# A restore writes one row here. Alert events created before the latest restore are never offered to an external channel
+# again (the delivery log they depend on may have been rolled back); the local inbox is idempotent and unaffected.
+SCANNER_V4 = _fmt("""
+CREATE TABLE restore_epoch(
+  epoch_id INTEGER PRIMARY KEY AUTOINCREMENT,
+  restored_at TEXT NOT NULL CHECK(restored_at GLOB '@TS'),
+  source_folder TEXT NOT NULL);
+""" + _immutable("re", "restore_epoch", "restore_epoch", ("epoch_id",)))
+
+SCANNER_MIGRATIONS = [(1, SCANNER_V1), (2, SCANNER_V2), (3, SCANNER_V3), (4, SCANNER_V4)]

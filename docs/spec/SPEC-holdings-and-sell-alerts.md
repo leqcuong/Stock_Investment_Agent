@@ -104,6 +104,18 @@ S2 and S3 precede S4: sell protection before new buy ideas.
 ### S0 and S1 (committed)
 Foundation, settings, SQLite schema, demo; data refresh with a blocked-run path. Live refresh is blocked while the installed vnstock 5.2.1 is rejected by the licence server (owner decision pending: upgrade to generation 6, register, or another source).
 
+### S5a backup, restore and scheduler (delivered)
+Commands: `ai-scanner backup now|status|verify|drill|restore [--apply]`, `schedule xml|status`, `run --auto`. Modules: `backup/service.py`, `scheduling.py`; scanner migration 4 (`restore_epoch`).
+
+- **Backup** (ADR-004 item 8). SQLite's online backup API copies `app_state.sqlite` and `scanner.sqlite` (WAL contents included; the re-downloadable price cache is excluded) into `<UTC stamp>.partial`, each copy is checked (`integrity_check`, `foreign_key_check`), converted to a single file, hashed (SHA-256), row-counted, a manifest is written, and only then the folder is renamed. A folder without a manifest, or still `.partial`, is never listed or trusted. The newest `keep` (14) are kept; a run inside `min_interval_minutes` (60) does not copy again unless forced. Failures return `failed` with a short class and message and leave no partial folder; they never fail the run.
+- **Destination.** The owner said yes to backup but named no destination: default `data/backups` (same drive) with the digest and status saying plainly that this does not protect against disk loss. Set `backup.dir`.
+- **Restore drill** verifies a backup (hashes, integrity, manifest row counts), then opens and migrates it in a scratch folder; the result is stored and the digest keeps saying "a restore drill has not been run" until one passes. **Live restore** (`--apply`) re-verifies, refuses while a run is active, moves the current files to `data/pre-restore-<stamp>/` (never deletes), restores, migrates, and writes a `restore_epoch` row. Alert events older than the latest epoch are not offered to any non-inbox channel (R11 `restore_epoch`; today the inbox is the only channel, so the rule is in place but dormant).
+- **Scheduler** (ADR-005 item 3). `schedule xml` prints one task with three triggers (daily 15:40 local, logon, resume from sleep via Power-Troubleshooter event 1), `InteractiveToken`, `LeastPrivilege`, `StartWhenAvailable`, `IgnoreNew`, one-hour limit; no password is stored and no elevated rights are requested. The owner registers it; `schedule status` only queries. A non-UTC+7 machine clock is warned about.
+- **`run --auto`** = best-effort refresh if prices are behind (a blocked or crashing refresh is reported and ignored; the run still happens and is honestly `partial`), then the run, then the backup. Trigger is `catch-up` when the next open has passed, else `scheduled`.
+- **Untested on the real laptop (ADR-005 P6):** `StartWhenAvailable` for the daily trigger, the resume trigger under Modern Standby, and running from a task context. Nothing was registered by the tool.
+- **Digest footer** now reports the real backup state (none / ok / stale, same-drive caveat, drill status).
+- **Not built:** weekly integrity re-check of older copies on a schedule (`backup verify` does it on demand), external-channel circuit breaker.
+
 ### S4 buy plans, sizing and fills (delivered)
 Commands: `ai-scanner buy scan|list|show|cancel|skip`, `trade add --plan`. Modules: `plans/` (entry, sizing_inputs, build, store, report) and `sizing/engine.py`.
 

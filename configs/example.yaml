@@ -29,3 +29,8 @@ sizing:                  # buy-plan size limits (R10 4.1). Fee and tax rates are
   min_percentile: 90
   max_candidates: 5
   stop_atr_multiple: 2.0 # EXPERIMENTAL default stop: entry - m x ATR%, clipped to 3-12%
+backup:                  # verified copies of app_state.sqlite and scanner.sqlite (the price cache is not copied)
+  dir: null              # null = data/backups on the SAME drive (not real protection). Set a folder on another drive or a synced folder.
+  keep: 14
+  max_age_hours: 36
+  min_interval_minutes: 60

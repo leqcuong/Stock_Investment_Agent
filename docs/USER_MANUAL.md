@@ -1,6 +1,6 @@
 # AI_Stock_Scanner — User Manual
 
-Version for build S4 (2026-12-13). Covers what works today and says plainly what does not yet.
+Version for build S5a (2026-12-14). Covers what works today and says plainly what does not yet.
 
 ## 1. What this tool is, and is not
 
@@ -26,7 +26,9 @@ Three limits to keep in mind every day:
 | **Refreshing prices from the internet** | **Blocked**: the installed vnstock library is rejected by its licence server. Your newest prices are from **2026-11-05**. Until this is resolved, every position will show as stale (see section 8) |
 | Saved alerts, daily digest, local inbox (`run`, `digest`, `inbox`) | **Works**. Alerts appear only in this tool's inbox: there is no phone, email or chat delivery, because you have not chosen a channel |
 | Buy plans from the baseline scan: entry band, default stop, time exit, size limit, record the fill against the plan (`buy ...`) | **Works**, with limits: the scan itself still runs separately, and a personal size needs your equity (section 5c) |
-| Dashboard screens, scheduler, backups | Not built yet (S5) |
+| Verified backups, restore drill, restore (`backup ...`) | **Works**: copies go to a folder you choose (section 11) |
+| Automatic daily run (Windows Task Scheduler) | **Ready to register**: the tool prints the task, you register it (section 5d). Not registered until you do it |
+| Dashboard screens | Not built yet |
 
 ## 3. Opening the tool
 
@@ -164,8 +166,9 @@ What to expect:
 - **Running twice is safe.** A second `run` for the same session with nothing changed says `replay` and creates nothing. If you changed something (a trade, a stop, new prices) it starts a new "vintage" and creates alerts only for real state changes.
 - **LATE label:** if the next session's open (09:00) has already passed when `run` happens, the run and its alerts are marked LATE: you may have traded before the analysis. Run it each evening after the close; do not rely on it for the morning of the same day.
 - **`partial`** means prices are behind the last completed session. The digest says so, and nothing in it is current.
-- **`ais run --auto`** is for a future scheduler; you do not need it.
-- The digest has four parts: holdings needing review (never capped), new conditional setups (**not available yet**: an empty section says nothing about the market), changes since the last digest, and data quality (stale prices, blocked refresh, missing broker confirmation, backup reminder).
+- **`run --auto`** is what the scheduled task runs (section 5d): it tries to top up prices first (a blocked refresh does not stop the analysis), analyses, then makes a verified backup.
+- The digest has four parts: holdings needing review (never capped), conditional buy setups for the next session (an empty section says nothing about the market), changes since the last digest, and data quality (stale prices, blocked refresh, missing broker confirmation, and the **backup status**).
+- **A normal `run` also makes a verified backup** (skipped if one was made in the last hour; `--no-backup` turns it off).
 
 ## 5c. Buying: plans, size limits and recording the fill
 
@@ -206,6 +209,25 @@ ai-scanner buy cancel "AAA|2026-12-14|r0" --reason "changed my mind"
 A plan that is not filled in its entry session **expires** (a day order does not carry over). Plans still open appear in the digest under "Conditional buy setups for the next session".
 
 **Fixing a wrong fill:** `trade void ID --reason ".."` reopens the plan.
+
+## 5d. Running it automatically (Windows Task Scheduler)
+
+Nothing runs by itself until you register the task. The tool only **prints** the task definition; you decide whether to register it.
+
+```powershell
+ai-scanner schedule xml --out task.xml
+schtasks /Create /TN "AI Stock Scanner daily run" /XML task.xml      # normal terminal, not administrator
+ai-scanner schedule status                                            # is it registered?
+```
+
+The task has three triggers that all run the same safe command (`run --auto --quiet`): **daily at 15:40**, **at logon** and **on resume from sleep**. The command itself decides whether there is anything to do, so extra triggers are harmless: a second run with nothing new is a "replay" and creates nothing.
+
+Know the limits:
+
+- It runs **only while you are logged in** and the laptop is on or wakes. If the laptop was off at 15:40, the run happens at your next logon and is labelled **LATE** (you may have traded before the analysis).
+- The 15:40 time uses the **computer's clock**, which must be Vietnam time (UTC+7). The command warns you if it is not.
+- Whether the "resume from sleep" trigger fires on your laptop's Modern Standby is **not tested yet**. Logon plus the LATE label are the fallback.
+- While the data source is blocked (section 8), scheduled runs will analyse stale prices and say so in the digest. Scheduling does not fix that.
 
 ## 6. The settlement rule (why shares are "not sellable yet")
 
@@ -303,6 +325,10 @@ sizing:                      # limits and costs (defaults shown; fee and tax are
   tax_rate: 0.001
   min_percentile: 90
   max_candidates: 5
+backup:
+  dir: E:\Backups\ai-scanner     # another drive or a synced folder (default: data\backups, same drive)
+  keep: 14
+  max_age_hours: 36           # older than this = STALE in the digest
 ```
 
 "R" is your risk per share: average cost minus your stop. The file may not contain secrets (keys, tokens, passwords); the tool refuses it. Environment variables starting `AIS_` override the file.
@@ -311,11 +337,26 @@ sizing:                      # limits and costs (defaults shown; fee and tax are
 
 | File (in `data\`) | Holds |
 |---|---|
-| `app_state.sqlite` | **Your records**: trades, plans, broker snapshots, watchlist |
-| `scanner.sqlite` | Run history, calendar, alert events and delivery log, state history |
-| `market_daily.sqlite` | Downloaded prices (2.5 million rows; can be re-downloaded) |
+| `app_state.sqlite` | **Your records**: trades, plans, outcomes, broker snapshots, watchlist |
+| `scanner.sqlite` | Run history, calendar, buy plans, alert events and delivery log, state history |
+| `market_daily.sqlite` | Downloaded prices (2.5 million rows; can be re-downloaded, so it is **not** backed up) |
 
-**There is no automatic backup yet**, and `data\` is excluded from version control, so nothing else holds a copy. Until the backup feature is built, copy `app_state.sqlite` (and its `-wal` / `-shm` files if present) to another drive or cloud folder after each time you record trades, with the tool not running. Your trade records are the only part you cannot re-create.
+**Backups protect the first two files.** Every normal `run` makes a verified copy (and you can run one yourself):
+
+```powershell
+ai-scanner backup now        # copy, check integrity, record hashes and row counts
+ai-scanner backup status     # last copy, where, and whether a restore drill was ever done
+ai-scanner backup verify     # re-check the newest copy against its recorded hashes
+ai-scanner backup drill      # prove it restores: copies it to a scratch folder, opens and upgrades it there (touches nothing live)
+ai-scanner backup restore    # preview only
+ai-scanner backup restore --apply   # replace the live databases (the current files are moved aside, never deleted)
+```
+
+- **Choose a folder on another drive or a synced folder** (OneDrive, Google Drive, a USB disk) by setting `backup: dir:` in your settings file (section 10). Until you do, copies go to `data\backups`, which is **the same drive**: that protects against mistakes and file damage but **not against losing the disk**. The digest says so every day.
+- A copy is written to a temporary folder, checked, and only then renamed; a half-finished copy is never trusted. The newest 14 copies are kept.
+- **Run `backup drill` once now**, and again after any change. A backup you have never restored is a hope, not a backup. The digest reminds you until a drill has passed.
+- After `restore --apply`, alert events created before the restore are not pushed to any external channel again (a safeguard for later channels); the local inbox is unaffected.
+- Do not run two copies of the tool at once. Restore refuses while a run is active.
 
 Nothing is sent anywhere: no account, no cloud, no broker login. Do not paste any vnstock key or password into the tool, a file or a chat.
 
@@ -337,7 +378,7 @@ Nothing is sent anywhere: no account, no cloud, no broker login. Do not paste an
 
 | Command | Purpose |
 |---|---|
-| `run [--quiet]` | Record state changes as alerts, write the digest, deliver to the inbox |
+| `run [--auto] [--quiet] [--no-backup]` | Record state changes as alerts, write the digest, deliver to the inbox, back up (`--auto` also tries a price refresh first) |
 | `digest [--session D]` | Show the latest (or a given session's) digest |
 | `inbox [--all]` / `inbox ack all` / `inbox ack EVENT_ID` | Unread alerts / mark read |
 | `holdings` | Status of every open position (read-only) |
@@ -349,6 +390,9 @@ Nothing is sent anywhere: no account, no cloud, no broker login. Do not paste an
 | `trade list` / `trade void ID --reason ".."` / `trade import FILE [--dry-run]` | Review, cancel, bulk-add |
 | `plan --ticker T --stop P [--target P] [--time-exit N] [--note ..]` | Save the stop and exits |
 | `broker --ticker T --as-of D --qty N --sellable M` | Record the broker's figures |
+| `backup now [--force]` / `status` / `verify` / `drill` | Verified copy of your records; check it; prove it restores |
+| `backup restore [--apply]` | Preview, or really replace the live databases from the newest backup |
+| `schedule xml [--out FILE]` / `schedule status` | Print the Task Scheduler task for you to register / see if it is registered |
 | `freshness` | Price currency report |
 | `calendar-sync` | Rebuild the exchange calendar |
 | `refresh [--symbols A,B] [--all]` | Download newer prices (blocked today) |

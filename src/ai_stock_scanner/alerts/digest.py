@@ -3,6 +3,7 @@ coverage always shown so a thin or stale day is visible; synthetic data carries 
 from __future__ import annotations
 
 from ai_stock_scanner.alerts.outbox import Operational, Transition
+from ai_stock_scanner.backup.service import footer_line
 from ai_stock_scanner.holdings.report import FLAG_TEXT
 from ai_stock_scanner.plans.report import size_brief
 
@@ -38,7 +39,7 @@ def _holding_line(s: dict) -> list[str]:
 
 def build_digest(*, session: str, transitions: list[Transition], freshness: dict | None, late: bool,
                  scheduled_for: str | None = None, run_at: str | None = None, synthetic: bool = False,
-                 last_ingest: dict | None = None, untracked_broker: list | None = None, setups: list[dict] | None = None) -> dict:
+                 last_ingest: dict | None = None, untracked_broker: list | None = None, setups: list[dict] | None = None, backup: dict | None = None) -> dict:
     statuses = [t.status for t in transitions]
     alarms = [s for s in statuses if s["state"] in ALARMS]
     lacking = [s for s in statuses if s["state"] == "INSUFFICIENT_DATA"]
@@ -103,7 +104,7 @@ def build_digest(*, session: str, transitions: list[Transition], freshness: dict
         sysl.append("Some P&L is gross: fees or tax are missing.")
     if any("SESSION_DATES_UNCONFIRMED" in s["flags"] for s in statuses):
         sysl.append("Some settlement dates run past the confirmed calendar.")
-    sysl.append("Backup: not automated yet (copy data\\app_state.sqlite yourself).")
+    sysl.append(footer_line(backup) if backup else "Backup: status not checked in this run.")
     L += [f"   {x}" for x in sysl]
     L += ["", "Analysis only. No order is placed by this tool. Trailing and default-target rules are experimental."]
     counts = {"alarms": len(alarms), "cannot_evaluate": len(lacking), "hold": len(rest), "changes": len(changes),

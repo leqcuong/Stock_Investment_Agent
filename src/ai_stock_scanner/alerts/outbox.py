@@ -124,9 +124,10 @@ def due(conn: sqlite3.Connection, channel: str, now: dt.datetime) -> list[tuple[
         """SELECT e.event_key, e.deliver_by FROM alert_event e
            LEFT JOIN alert_delivery_state s ON s.event_key=e.event_key AND s.channel=?
            WHERE (e.synthetic=0 OR ?='inbox')
+             AND (?='inbox' OR e.created_at >= COALESCE((SELECT MAX(restored_at) FROM restore_epoch), ''))
              AND (s.status IS NULL OR s.status='started' OR (s.status='failed' AND s.retry_after<=?))
            ORDER BY CASE e.severity WHEN 'HIGH' THEN 0 WHEN 'MEDIUM' THEN 1 ELSE 2 END, e.event_id""",
-        (channel, channel, utc_z(now))).fetchall()
+        (channel, channel, channel, utc_z(now))).fetchall()
     return [(r[0], r[1]) for r in rows]
 
 
