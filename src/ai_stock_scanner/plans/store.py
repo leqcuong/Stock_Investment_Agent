@@ -135,3 +135,23 @@ def active_setups(scanner_path, app_path, session: str) -> list[dict]:
             app.close()
     today = dt.date.fromisoformat(session)
     return [p for p in plans if p["entry_session"] > session and derive_status(p, outcomes, fills, today) == "ENTRY_SETUP"]
+
+
+def load_plan_status(settings, app: sqlite3.Connection | None, key: str, today: dt.date) -> tuple[dict, str]:
+    """A saved plan and its derived status (plans live in scanner.sqlite, the owner's outcomes in app_state). Raises
+    LookupError with a plain message when there is nothing to show."""
+    from ai_stock_scanner.storage.db import connect
+    if not settings.scanner_db.exists():
+        raise LookupError("no buy plans have been saved yet (run `ai-scanner buy scan` first)")
+    sc = connect(settings.scanner_db, readonly=True)
+    try:
+        try:
+            plan = load_plan(sc, key)
+        except sqlite3.DatabaseError as exc:
+            raise LookupError("the buy-plan table is missing; run `ai-scanner init-db`") from exc
+    finally:
+        sc.close()
+    if plan is None:
+        raise LookupError(f"no plan {key!r}; list them with `ai-scanner buy list`")
+    outcomes, fills = owner_records(app)
+    return plan, derive_status(plan, outcomes, fills, today)

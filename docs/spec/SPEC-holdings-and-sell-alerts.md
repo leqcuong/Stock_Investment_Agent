@@ -104,6 +104,16 @@ S2 and S3 precede S4: sell protection before new buy ideas.
 ### S0 and S1 (committed)
 Foundation, settings, SQLite schema, demo; data refresh with a blocked-run path. Live refresh is blocked while the installed vnstock 5.2.1 is rejected by the licence server (owner decision pending: upgrade to generation 6, register, or another source).
 
+### S5b local screens (delivered)
+Command: `ai-scanner ui [--port 8765] [--open]`. Modules: `ui/app.py` (server, routing, actions), `ui/views.py` (HTML). Screens: Overview, Holdings, Buy plans (+ plan detail), Inbox, Journal (notes, trades, watchlist), System.
+
+- **Deviation from ADR-005 item 6 (Streamlit), for the owner to confirm.** ADR-005 is still "Proposed". The screens are server-rendered HTML from the Python standard library (`http.server`), so there is **no new dependency** (Streamlit would pull in pandas, numpy and pyarrow), every request path is testable without a browser (the ADR's own Playwright spike was a prerequisite for `st.data_editor`), and the same functions the CLI uses feed the screens, so swapping the front end later loses nothing. Cost: plainer forms, no live widgets. Revisit if a richer UI is wanted.
+- **Request security.** Bound to 127.0.0.1 only; the Host header must be `127.0.0.1:<port>` or `localhost:<port>` (DNS-rebinding); every POST needs a per-process random token (CSRF) and a same-origin `Origin` if one is sent; bodies over 64 KB are refused; `_next` is whitelisted (no open redirect); no cookies, no external loads, CSP `default-src 'none'`, no framing, no caching; unexpected errors show only a generic page (the class name goes to the terminal); every dynamic value is HTML-escaped including quotes. No authentication: single user, single computer.
+- **One writer.** Actions call `holdings/commands.py` (the single writer of app_state.sqlite) and the backup service; the screens hold no rules. New commands: `add_journal_note`, `watchlist_add/remove`, `known_symbols`; `plans/store.load_plan_status` is shared with the CLI.
+- **Not on screen:** live restore (destructive, CLI only), running the baseline scan, building plans (`buy scan` stays a command), refreshing prices, editing sizing or account settings (YAML file).
+- **Not built:** charts, an equity curve (no equity history), the weekly review page, per-position journal threads, any login.
+- **Not verified visually:** layout was checked through rendered HTML and HTTP behaviour, not in a browser. Open `ai-scanner ui --open` and tell me what looks wrong.
+
 ### S5a backup, restore and scheduler (delivered)
 Commands: `ai-scanner backup now|status|verify|drill|restore [--apply]`, `schedule xml|status`, `run --auto`. Modules: `backup/service.py`, `scheduling.py`; scanner migration 4 (`restore_epoch`).
 

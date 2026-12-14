@@ -1,0 +1,372 @@
+"""The local web screens: Overview, Holdings, Buy plans, Inbox, Journal, System.
+
+A deliberately small server (standard library only): it is bound to 127.0.0.1, checks the Host header (DNS-rebinding),
+requires a per-process token on every form post (CSRF) and a same-origin Origin header when one is sent, sends no cookies and
+loads nothing from the network. All writes go through `holdings/commands.py`, the single writer of app_state.sqlite; the
+screens add no rules of their own. `App.handle` takes a request and returns a response without any socket, so it is tested
+directly. Nothing here places an order.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import secrets
+import sys
+from dataclasses import dataclass, field
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from urllib.parse import parse_qs, urlencode, urlsplit
+
+from ai_stock_scanner import scheduling
+from ai_stock_scanner.alerts.inbox import list_inbox
+from ai_stock_scanner.alerts.run import latest_digest
+from ai_stock_scanner.backup import service as bk
+from ai_stock_scanner.config import Settings
+from ai_stock_scanner.holdings import commands as hc
+from ai_stock_scanner.holdings.ledger import replay
+from ai_stock_scanner.holdings.monitor import monitor_holdings
+from ai_stock_scanner.ingest.sessions import VN_TZ, closed_dates, expected_session, freshness_report, render_freshness
+from ai_stock_scanner.plans import store as plan_store
+from ai_stock_scanner.plans.entry import ScanFileError
+from ai_stock_scanner.storage.db import connect, init_database, sqlite_wal_reset_safe
+from ai_stock_scanner.storage.schema import APP_STATE_MIGRATIONS
+from ai_stock_scanner.ui import views as v
+
+MAX_BODY = 64 * 1024
+PAGES = {"/", "/holdings", "/plans", "/inbox", "/journal", "/system"}
+TITLES = {"/": "Overview", "/holdings": "Holdings", "/plans": "Buy plans", "/inbox": "Inbox", "/journal": "Journal", "/system": "System"}
+SECURITY = {"Cache-Control": "no-store", "X-Frame-Options": "DENY", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
+            "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"}
+
+
+@dataclass
+class Response:
+    status: int
+    body: bytes
+    headers: dict = field(default_factory=dict)
+
+    @property
+    def text(self) -> str:
+        return self.body.decode("utf-8")
+
+
+def _page(status: int, text: str, extra: dict | None = None) -> Response:
+    return Response(status, text.encode("utf-8"), {"Content-Type": "text/html; charset=utf-8", **SECURITY, **(extra or {})})
+
+
+class App:
+    def __init__(self, settings: Settings, now_fn=None, port: int = 8765, token: str | None = None):
+        self.settings = settings
+        self.now = now_fn or (lambda: dt.datetime.now(dt.timezone.utc))
+        self.port = port
+        self.token = token or secrets.token_urlsafe(24)
+        self.sched_text = "Not checked in this session (press the button)."
+
+    # ------------------------------------------------------------------------------------------ request handling
+    def allowed_hosts(self) -> set[str]:
+        return {f"127.0.0.1:{self.port}", f"localhost:{self.port}"}
+
+    def handle(self, method: str, target: str, headers: dict, body: bytes = b"") -> Response:
+        h = {k.lower(): val for k, val in headers.items()}
+        if h.get("host", "") not in self.allowed_hosts():
+            return _page(421, "<h1>Wrong host</h1>")
+        try:
+            u = urlsplit(target)
+            if method == "GET":
+                return self._get(u.path, parse_qs(u.query))
+            if method == "POST" and u.path.startswith("/act/"):
+                return self._post(u.path[5:], h, body)
+            return _page(405 if u.path in PAGES or u.path.startswith("/act/") else 404, "<h1>Not found</h1>")
+        except Exception as exc:                                  # noqa: BLE001 - never show internals; keep the class for the log
+            print(f"ui: unexpected {type(exc).__name__}", file=sys.stderr)
+            return _page(500, "<h1>Something went wrong</h1><p>The error was not shown on purpose. See the terminal.</p>")
+
+    def _get(self, path: str, q: dict) -> Response:
+        msg, lvl = (q.get("msg") or [None])[0], (q.get("lvl") or ["ok"])[0]
+        msg = msg[:300] if msg else None
+        if path in PAGES:
+            body = getattr(self, "_p_" + {"/": "overview"}.get(path, path[1:]))(q)
+            return _page(200, v.layout(TITLES[path], path, body, msg=msg, level=lvl))
+        if path == "/plan":
+            key = (q.get("key") or [""])[0]
+            app = self._app_ro()
+            try:
+                plan, st = plan_store.load_plan_status(self.settings, app, key, self._today())
+            except LookupError as exc:
+                return _page(404, v.layout("Plan not found", "/plans", f"<div class='card banner bad'>{v.esc(exc.args[0])}</div>"))
+            finally:
+                if app is not None:
+                    app.close()
+            return _page(200, v.layout(f"Plan {plan['ticker']}", "/plans", v.plan_detail(plan, st, self.token, self._today().isoformat()), msg=msg, level=lvl))
+        return _page(404, v.layout("Not found", "/", "<div class='card'>No such page.</div>"))
+
+    def _post(self, name: str, h: dict, body: bytes) -> Response:
+        if len(body) > MAX_BODY:
+            return _page(413, "<h1>Too large</h1>")
+        origin = h.get("origin")
+        if origin and origin not in {f"http://{x}" for x in self.allowed_hosts()}:
+            return _page(403, "<h1>Cross-site request refused</h1>")
+        form = {k: val[0].strip() for k, val in parse_qs(body.decode("utf-8", "replace"), keep_blank_values=True, max_num_fields=40).items()}
+        if not secrets.compare_digest(form.pop("_token", ""), self.token):
+            return _page(403, "<h1>Missing or wrong form token</h1><p>Reload the page and try again.</p>")
+        nxt = form.pop("_next", "/")
+        nxt = nxt if (nxt in PAGES or nxt.startswith("/plan?key=")) else "/"
+        handler = getattr(self, "_a_" + name, None)
+        if handler is None:
+            return _page(404, "<h1>Unknown action</h1>")
+        try:
+            msg, lvl = handler(form), "ok"
+        except (hc.CommandError, ScanFileError, bk.BackupError, LookupError, ValueError) as exc:
+            msg, lvl = (exc.args[0] if isinstance(exc, LookupError) else str(exc)), "err"
+        sep = "&" if "?" in nxt else "?"
+        return Response(303, b"", {"Location": nxt + sep + urlencode({"msg": msg[:300], "lvl": lvl}), **SECURITY})
+
+    # ------------------------------------------------------------------------------------------ helpers
+    def _now(self) -> dt.datetime:
+        return self.now()
+
+    def _today(self) -> dt.date:
+        return self._now().astimezone(VN_TZ).date()
+
+    def _app_ro(self):
+        return connect(self.settings.app_state_db, readonly=True) if self.settings.app_state_db.exists() else None
+
+    def _scanner_ro(self):
+        return connect(self.settings.scanner_db, readonly=True) if self.settings.scanner_db.exists() else None
+
+    def _writer(self):
+        return init_database(self.settings.app_state_db, APP_STATE_MIGRATIONS, db_kind="app_state", data_mode="real")
+
+    def _common(self) -> dict:
+        s, now = self.settings, self._now()
+        closed = closed_dates(s.scanner_db)
+        report = monitor_holdings(s, now)
+        bs = bk.backup_status(s, now)
+        return {"closed": closed, "asof": expected_session(now, closed), "report": report, "statuses": [x.as_dict() for x in report.statuses],
+                "untracked": report.untracked_broker, "backup": bs, "backup_line": bk.footer_line(bs), "today": self._today().isoformat()}
+
+    def _last_ingest(self):
+        sc = self._scanner_ro()
+        if sc is None:
+            return None
+        try:
+            r = sc.execute("SELECT status, error_code FROM analysis_run WHERE kind='ingest' ORDER BY run_id DESC LIMIT 1").fetchone()
+            return {"status": r[0], "error_code": r[1]} if r else None
+        except Exception:                                          # noqa: BLE001 - a missing table is simply "no attempt yet"
+            return None
+        finally:
+            sc.close()
+
+    # ------------------------------------------------------------------------------------------ pages
+    def _p_overview(self, q) -> str:
+        c = self._common()
+        closed = c["closed"]
+        fr = freshness_report(self.settings.crawl_db, self._now(), closed).as_dict() if self.settings.crawl_db.exists() else {"status": "EMPTY"}
+        digest = None
+        sc = self._scanner_ro()
+        if sc is not None:
+            try:
+                digest = latest_digest(sc)
+            except Exception:                                      # noqa: BLE001
+                digest = None
+            finally:
+                sc.close()
+        setups = plan_store.active_setups(self.settings.scanner_db, self.settings.app_state_db, c["asof"].isoformat())
+        return v.overview({**c, "freshness": fr, "last_ingest": self._last_ingest(), "setups": setups, "digest": digest,
+                           "unread": len(list_inbox(self.settings))})
+
+    def _p_holdings(self, q) -> str:
+        return v.holdings(self._common(), self.token)
+
+    def _p_plans(self, q) -> str:
+        sc, app = self._scanner_ro(), self._app_ro()
+        rows = []
+        try:
+            if sc is not None:
+                outcomes, fills = plan_store.owner_records(app)
+                rows = [(p, plan_store.derive_status(p, outcomes, fills, self._today())) for p in plan_store.latest_plans(sc)[:60]]
+        except Exception:                                          # noqa: BLE001 - tables not created yet
+            rows = []
+        finally:
+            for x in (sc, app):
+                if x is not None:
+                    x.close()
+        return v.plans({"rows": rows})
+
+    def _p_inbox(self, q) -> str:
+        show_all = (q.get("all") or [""])[0] == "1"
+        return v.inbox({"items": list_inbox(self.settings, include_acked=show_all), "all": show_all}, self.token)
+
+    def _p_journal(self, q) -> str:
+        app = self._app_ro()
+        trades, voided, links, notes, watch = [], set(), {}, [], []
+        if app is not None:
+            try:
+                trades = [{"trade_id": t.trade_id, "trade_date": t.trade_date.isoformat(), "side": t.side, "ticker": t.ticker,
+                           "quantity": t.quantity, "price_vnd": t.price_vnd, "fee_vnd": t.fee_vnd} for t in hc.load_trades(app, include_voided=True)]
+                voided = {r[0] for r in app.execute("SELECT trade_id FROM trade_void")}
+                import json
+                links = {r[0]: json.loads(r[1]) for r in app.execute("SELECT trade_id, deviations_json FROM trade_plan_link")}
+                notes = [{"session_date": r[0], "body": r[1]} for r in app.execute("SELECT session_date, body FROM journal_note ORDER BY note_id DESC LIMIT 100")]
+                watch = [r[0] for r in app.execute("SELECT ticker FROM watchlist ORDER BY ticker")]
+            finally:
+                app.close()
+        return v.journal({"today": self._today().isoformat(), "trades": trades, "voided": voided, "links": links, "notes": notes, "watch": watch}, self.token)
+
+    def _p_system(self, q) -> str:
+        s, now = self.settings, self._now()
+        closed = closed_dates(s.scanner_db)
+        fr = freshness_report(s.crawl_db, now, closed) if s.crawl_db.exists() else None
+        bs = bk.backup_status(s, now)
+        notes = [("Equity is not set: buy-plan sizes show as 'cannot be assessed'." if s.account.equity_vnd is None else
+                  f"Equity is set (as of {s.account.as_of or 'no date: treated as stale'})."),
+                 "Fee and tax rates used for sizing are placeholders until you enter your broker's tariff (section 10 of the manual).",
+                 f"Alerts reach this inbox only (channel: {s.alerts.channel}).",
+                 f"Data folder: {s.resolved_data_dir()}",
+                 ("This computer's SQLite has the WAL-reset fix." if sqlite_wal_reset_safe() else
+                  "This computer's SQLite predates the WAL-reset fix: do not run two copies of the tool at once.")]
+        return v.system({"freshness_text": render_freshness(fr) if fr else "No price database found.", "last_ingest": self._last_ingest(),
+                         "backup": bs, "backup_line": bk.footer_line(bs), "backup_dir": str(bk.backup_root(s)), "scheduler": self.sched_text,
+                         "settings_notes": notes}, self.token)
+
+    # ------------------------------------------------------------------------------------------ actions (each returns a message)
+    def _a_trade_add(self, f: dict) -> str:
+        s = self.settings
+        common = dict(known_symbols=hc.known_symbols(s.crawl_db), closed_dates=closed_dates(s.scanner_db), now=self._now(),
+                      allow_unknown_ticker=f.get("allow_unknown") == "1")
+        app = self._writer()
+        try:
+            if f.get("plan"):
+                plan, st = plan_store.load_plan_status(s, app, f["plan"], self._today())
+                r = hc.record_fill(app, plan, status=st, ticker=f.get("ticker", ""), trade_date=f.get("date", ""), quantity=f.get("qty"),
+                                   price_vnd=f.get("price"), fee_vnd=f.get("fee"), note=f.get("note") or None, **common)
+                dev = "; ".join(d["code"] for d in r.deviations)
+                return (f"Recorded trade {r.trade_id} against the plan." + (f" Deviations: {dev}." if dev else "")
+                        + (" Stop and time exit saved." if r.plan_seeded else f" Stop NOT saved ({r.seed_error})."))
+            tid = hc.add_trade(app, ticker=f.get("ticker", ""), side=f.get("side", ""), trade_date=f.get("date", ""), quantity=f.get("qty"),
+                               price_vnd=f.get("price"), fee_vnd=f.get("fee"), tax_vnd=f.get("tax"), note=f.get("note") or None, **common)
+            return f"Recorded trade {tid}."
+        finally:
+            app.close()
+
+    def _a_trade_void(self, f: dict) -> str:
+        app = self._writer()
+        try:
+            tid = int(f.get("trade_id", "0") or 0)
+            hc.void_trade(app, tid, f.get("reason", ""), now=self._now())
+            return f"Voided trade {tid}."
+        finally:
+            app.close()
+
+    def _a_plan_set(self, f: dict) -> str:
+        app = self._writer()
+        try:
+            t = f.get("ticker", "").upper()
+            pos = replay(hc.load_trades(app)).get(t)
+            avg = pos.avg_cost_vnd if pos and pos.quantity else None
+            pid = hc.set_plan(app, ticker=t, stop_vnd=f.get("stop"), target_vnd=f.get("target") or None,
+                              time_exit_sessions=f.get("time_exit") or None, note=f.get("note") or None, avg_cost_vnd=avg, now=self._now())
+            return f"Saved plan {pid} for {t}." + ("" if avg else " (no open position yet)")
+        finally:
+            app.close()
+
+    def _a_broker_set(self, f: dict) -> str:
+        app = self._writer()
+        try:
+            hc.set_broker_position(app, ticker=f.get("ticker", ""), as_of=f.get("as_of", ""), quantity=f.get("qty"),
+                                   sellable_quantity=f.get("sellable"), now=self._now())
+            return f"Recorded broker figures for {f.get('ticker', '').upper()}."
+        finally:
+            app.close()
+
+    def _a_plan_outcome(self, f: dict) -> str:
+        app = self._writer()
+        try:
+            plan, _ = plan_store.load_plan_status(self.settings, app, f.get("key", ""), self._today())
+            outcome = {"cancel": "CANCELLED", "skip_gap": "SKIPPED_GAP_UP", "skip": "SKIPPED_OTHER"}.get(f.get("action", ""))
+            if outcome is None:
+                raise hc.CommandError("choose what happened")
+            hc.record_plan_outcome(app, plan_key=plan["plan_key"], outcome=outcome, reason=f.get("reason") or None, now=self._now())
+            return f"{plan['ticker']}: recorded {outcome}."
+        finally:
+            app.close()
+
+    def _a_inbox_ack(self, f: dict) -> str:
+        keys = [i["key"] for i in list_inbox(self.settings)] if f.get("key") == "all" else [f.get("key", "")]
+        app = self._writer()
+        try:
+            n = hc.ack_events(app, [k for k in keys if k], now=self._now())
+            return f"Acknowledged {n} item(s). Nothing is deleted."
+        finally:
+            app.close()
+
+    def _a_note_add(self, f: dict) -> str:
+        app = self._writer()
+        try:
+            hc.add_journal_note(app, session_date=f.get("session", ""), body=f.get("body", ""), now=self._now())
+            return "Note saved."
+        finally:
+            app.close()
+
+    def _a_watch_add(self, f: dict) -> str:
+        app = self._writer()
+        try:
+            return "Added to the watchlist." if hc.watchlist_add(app, ticker=f.get("ticker", ""), note=f.get("note"), now=self._now()) else "Already on the watchlist."
+        finally:
+            app.close()
+
+    def _a_watch_remove(self, f: dict) -> str:
+        app = self._writer()
+        try:
+            return "Removed." if hc.watchlist_remove(app, ticker=f.get("ticker", "")) else "Not on the watchlist."
+        finally:
+            app.close()
+
+    def _a_backup_now(self, f: dict) -> str:
+        b = bk.backup_now(self.settings, self._now(), force=True)
+        if b.status == "failed":
+            raise bk.BackupError(f"Backup failed: {b.message}")
+        return f"Backup {b.status}: {b.message}."
+
+    def _a_backup_drill(self, f: dict) -> str:
+        r = bk.restore_drill(self.settings, self._now())
+        if not r["passed"]:
+            raise bk.BackupError("Restore drill FAILED: " + "; ".join(r["problems"])[:200])
+        return "Restore drill passed: the newest backup restores into a scratch folder, opens and migrates."
+
+    def _a_sched_check(self, f: dict) -> str:
+        ok, detail = scheduling.task_status()
+        self.sched_text = f"Task '{scheduling.TASK_NAME}': {detail} (checked {self._now().astimezone(VN_TZ):%Y-%m-%d %H:%M})."
+        return self.sched_text
+
+
+# ------------------------------------------------------------------------------------------------ real server
+def make_server(settings: Settings, port: int = 8765, now_fn=None) -> tuple[HTTPServer, App]:
+    app = App(settings, now_fn, port)
+
+    class Handler(BaseHTTPRequestHandler):
+        server_version = "ais-ui"
+
+        def _go(self, method: str) -> None:
+            n = int(self.headers.get("Content-Length") or 0)
+            body = self.rfile.read(n) if 0 < n <= MAX_BODY else b""
+            r = app.handle(method, self.path, dict(self.headers.items()), body if n <= MAX_BODY else b"x" * (MAX_BODY + 1))
+            self.send_response(r.status)
+            for k, val in r.headers.items():
+                self.send_header(k, val)
+            self.send_header("Content-Length", str(len(r.body)))
+            self.end_headers()
+            if method != "HEAD":
+                self.wfile.write(r.body)
+
+        def do_GET(self):
+            self._go("GET")
+
+        def do_POST(self):
+            self._go("POST")
+
+        def log_message(self, *a):                                 # no request log: it would carry query strings
+            pass
+
+    server = HTTPServer(("127.0.0.1", port), Handler)
+    app.port = server.server_port
+    return server, app
+

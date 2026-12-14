@@ -93,14 +93,7 @@ def _app_db(settings):
 
 def _symbols(settings):
     """Known tickers from the crawl cache (None if it is not there), for typo protection."""
-    if not settings.crawl_db.exists():
-        return None
-    from ai_stock_scanner.storage.db import connect
-    c = connect(settings.crawl_db, readonly=True)
-    try:
-        return {r[0] for r in c.execute("SELECT symbol FROM symbols")} or None
-    finally:
-        c.close()
+    return hc.known_symbols(settings.crawl_db)
 
 
 def cmd_run(args) -> int:
@@ -183,6 +176,28 @@ def cmd_backup(args) -> int:
         raise hc.CommandError("no backup exists")
     out = bk.restore_live(settings, Path(src), now)
     print(f"restored {', '.join(out['restored'])}" + (f"; previous files moved to {out['moved_aside']}" if out["moved_aside"] else ""))
+    return 0
+
+
+def cmd_ui(args) -> int:
+    from ai_stock_scanner.ui.app import make_server
+    settings = load_settings(args.config)
+    try:
+        server, app = make_server(settings, args.port)
+    except OSError as exc:
+        raise hc.CommandError(f"cannot listen on 127.0.0.1:{args.port} ({exc.strerror or type(exc).__name__}); is it already running? "
+                              "Use --port for another port") from exc
+    url = f"http://127.0.0.1:{app.port}/"
+    print(f"Screens at {url}  (this computer only; Ctrl+C to stop)")
+    if args.open:
+        import webbrowser
+        webbrowser.open(url)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("stopped")
+    finally:
+        server.server_close()
     return 0
 
 
@@ -291,20 +306,10 @@ def cmd_trade(args) -> int:
 
 def _plan_and_status(settings, app, key: str):
     """A saved buy plan and its derived status. Plans live in scanner.sqlite; the owner's outcomes live in app_state."""
-    if not settings.scanner_db.exists():
-        raise hc.CommandError("no buy plans have been saved yet (run `ai-scanner buy scan` first)")
-    sc = connect(settings.scanner_db, readonly=True)
     try:
-        try:
-            plan = plan_store.load_plan(sc, key)
-        except sqlite3.DatabaseError as exc:
-            raise hc.CommandError("the buy-plan table is missing; run `ai-scanner init-db`") from exc
-    finally:
-        sc.close()
-    if plan is None:
-        raise hc.CommandError(f"no plan {key!r}; list them with `ai-scanner buy list`")
-    outcomes, fills = plan_store.owner_records(app)
-    return plan, plan_store.derive_status(plan, outcomes, fills, _now().astimezone(VN_TZ).date())
+        return plan_store.load_plan_status(settings, app, key, _now().astimezone(VN_TZ).date())
+    except LookupError as exc:
+        raise hc.CommandError(exc.args[0]) from exc
 
 
 def _latest_scan_file(settings) -> Path:
@@ -479,6 +484,11 @@ def build_parser() -> argparse.ArgumentParser:
     bkp.add_argument("--force", action="store_true", help="copy even if a recent verified copy exists")
     bkp.add_argument("--apply", action="store_true", help="restore: really replace the live databases")
     bkp.set_defaults(func=cmd_backup)
+    ui = sub.add_parser("ui", help="open the local screens (Overview, Holdings, Buy plans, Inbox, Journal, System) on this computer only")
+    ui.add_argument("--config", type=Path, default=None)
+    ui.add_argument("--port", type=int, default=8765)
+    ui.add_argument("--open", action="store_true", help="open the default browser")
+    ui.set_defaults(func=cmd_ui)
     sch = sub.add_parser("schedule", help="print the Windows Task Scheduler task (you register it) or query its status")
     sch.add_argument("action", choices=("xml", "status"))
     sch.add_argument("--out", type=Path, default=None, help="write the task file (UTF-16) instead of printing")

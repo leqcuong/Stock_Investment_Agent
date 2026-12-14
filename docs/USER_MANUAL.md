@@ -1,6 +1,6 @@
 # AI_Stock_Scanner — User Manual
 
-Version for build S5a (2026-12-14). Covers what works today and says plainly what does not yet.
+Version for build S5 (2026-12-14). Covers what works today and says plainly what does not yet.
 
 ## 1. What this tool is, and is not
 
@@ -28,7 +28,7 @@ Three limits to keep in mind every day:
 | Buy plans from the baseline scan: entry band, default stop, time exit, size limit, record the fill against the plan (`buy ...`) | **Works**, with limits: the scan itself still runs separately, and a personal size needs your equity (section 5c) |
 | Verified backups, restore drill, restore (`backup ...`) | **Works**: copies go to a folder you choose (section 11) |
 | Automatic daily run (Windows Task Scheduler) | **Ready to register**: the tool prints the task, you register it (section 5d). Not registered until you do it |
-| Dashboard screens | Not built yet |
+| Screens in your browser: Overview, Holdings, Buy plans, Inbox, Journal, System (`ui`) | **Works** on this computer only (section 5e) |
 
 ## 3. Opening the tool
 
@@ -229,6 +229,31 @@ Know the limits:
 - Whether the "resume from sleep" trigger fires on your laptop's Modern Standby is **not tested yet**. Logon plus the LATE label are the fallback.
 - While the data source is blocked (section 8), scheduled runs will analyse stale prices and say so in the digest. Scheduling does not fix that.
 
+## 5e. The screens (browser)
+
+```powershell
+ai-scanner ui --open          # then keep the terminal window open; Ctrl+C stops it
+```
+
+It opens `http://127.0.0.1:8765/`. The address works **only on this computer**: it is not reachable from your network, and the page loads nothing from the internet. Anything you can do here you can also do with the commands; the screens use the same checks, so a trade the command line would refuse is refused here too (the reason is shown at the top of the page).
+
+| Screen | What it is for |
+|---|---|
+| **Overview** | Start here. Red banner if prices are stale; the backup line; **holdings needing review first**; open buy setups; unread alerts; the latest digest |
+| **Holdings** | Every open position (state, cost, mark, stop distance, sellable quantity), a details panel per position, and forms to record a trade, save a stop, and enter your broker's figures |
+| **Buy plans** | Saved plans and their status. Open one to read the reasons not to act, **record your fill**, or record that you skipped (gap up) or cancelled |
+| **Inbox** | Alerts, HIGH first. Acknowledge hides an item; it never deletes it |
+| **Journal** | Add a note about why you acted; all trades (void a mistake with a reason, the record stays); the watchlist |
+| **System** | Data freshness, backup status with **Back up now** and **Run restore drill**, scheduler check, and which settings are in effect |
+
+Good to know:
+
+- The screens show what is on disk. They do **not** refresh prices; while the data source is blocked the Overview says so.
+- **Restoring from a backup is not on the screen** on purpose (it replaces your records); use `ai-scanner backup restore --apply`.
+- Only one person on one computer is assumed: there is no login. Do not expose the port with a tunnel or port forwarding.
+- If the page says "Missing or wrong form token", the tool was restarted: reload the page and submit again.
+- If port 8765 is busy, use `--port 8800` (or another free port).
+
 ## 6. The settlement rule (why shares are "not sellable yet")
 
 On daily data the earliest **executable** sale of a lot is the **open of the third session after the trade session**. Example: bought Monday 2 November → first sellable open Thursday 5 November; bought Tuesday 3 November → Friday 6 November. Weekends and exchange holidays are skipped.
@@ -393,6 +418,7 @@ Nothing is sent anywhere: no account, no cloud, no broker login. Do not paste an
 | `backup now [--force]` / `status` / `verify` / `drill` | Verified copy of your records; check it; prove it restores |
 | `backup restore [--apply]` | Preview, or really replace the live databases from the newest backup |
 | `schedule xml [--out FILE]` / `schedule status` | Print the Task Scheduler task for you to register / see if it is registered |
+| `ui [--port N] [--open]` | Open the screens on this computer only |
 | `freshness` | Price currency report |
 | `calendar-sync` | Rebuild the exchange calendar |
 | `refresh [--symbols A,B] [--all]` | Download newer prices (blocked today) |

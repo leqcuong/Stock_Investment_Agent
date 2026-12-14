@@ -209,6 +209,44 @@ def fill_deviations(plan: dict, *, ticker: str, side: str, trade_date: dt.date, 
     return out
 
 
+def known_symbols(crawl_db: Path) -> set[str] | None:
+    """Tickers in the price cache, for typo protection when recording a trade (None = no cache, so no check)."""
+    if not Path(crawl_db).exists():
+        return None
+    from ai_stock_scanner.storage.db import connect
+    c = connect(crawl_db, readonly=True)
+    try:
+        return {r[0] for r in c.execute("SELECT symbol FROM symbols")} or None
+    except sqlite3.DatabaseError:
+        return None
+    finally:
+        c.close()
+
+
+def add_journal_note(conn: sqlite3.Connection, *, session_date, body: str, now=None) -> int:
+    """A free-text journal entry for a session (why you acted, what you saw). Append-only; never analysed or sent anywhere."""
+    text = (body or "").strip()
+    if not text:
+        raise CommandError("the note is empty")
+    if len(text) > 4000:
+        raise CommandError("the note is longer than 4,000 characters")
+    d = _date(str(session_date))
+    conn.execute("INSERT INTO journal_note(session_date, body, created_at) VALUES(?,?,?)",
+                 (d.isoformat(), text, utc_z(now or dt.datetime.now(dt.timezone.utc))))
+    return conn.execute("SELECT max(note_id) FROM journal_note").fetchone()[0]
+
+
+def watchlist_add(conn: sqlite3.Connection, *, ticker, note=None, now=None) -> bool:
+    """Names to keep prices fresh for (the refresh includes the watchlist). A watched name is never treated as owned."""
+    t = _ticker(ticker)
+    return bool(conn.execute("INSERT OR IGNORE INTO watchlist(ticker, note, created_at) VALUES(?,?,?)",
+                             (t, (note or "").strip() or None, utc_z(now or dt.datetime.now(dt.timezone.utc)))).rowcount)
+
+
+def watchlist_remove(conn: sqlite3.Connection, *, ticker) -> bool:
+    return bool(conn.execute("DELETE FROM watchlist WHERE ticker=?", (_ticker(ticker),)).rowcount)
+
+
 @dataclass
 class FillResult:
     trade_id: int
