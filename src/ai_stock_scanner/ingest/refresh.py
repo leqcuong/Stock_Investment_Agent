@@ -2,10 +2,12 @@
 
 Policy (ADR-005, ADR-004):
   * vnstock is never imported here; it runs as a subprocess in its own environment, probed first (64-bit, importable).
+  * vnstock generation 6 needs a named source (`vnstock.source`); without one the refresh is blocked, never guessed.
   * A condition that needs a human (licence, auth, expired build, broken environment) is `blocked`: it consumes no
     retry budget, keeps the last good data, and never claims fresh data. Only an error code is stored, never raw text.
   * `completed` only when the newest bar equals the expected session; anything less is `partial`.
-  * The command is idempotent: a second call for a completed session does nothing.
+  * The command is idempotent: a second default-scope call for a completed session does nothing. An explicit wider
+    request (--all, --symbols, --rebase) still runs and is recorded as the next data vintage of that session.
   * Scope is indices plus named symbols. A full-universe top-up is about 4 hours at the 10 s crawl spacing and needs
     an explicit flag.
 """
@@ -74,10 +76,13 @@ def vnstock_health(settings: Settings) -> Health:
     return Health(False, m.group(1) if m else "VNSTOCK_STATUS_FAILED")
 
 
-def crawl_daily(settings: Settings, symbols: list[str] | None) -> int:
-    """Run the backfill daily phase in the vnstock environment. `symbols=None` means every live tier (long)."""
-    cmd = [str(settings.vnstock.resolved_python()), "-X", "utf8", str(BACKFILL), "run", "--phase", "daily"]
+def crawl_daily(settings: Settings, symbols: list[str] | None, rebase: bool = False) -> int:
+    """Run the backfill daily phase in the vnstock environment. `symbols=None` means every live tier (long).
+    `rebase` lets the crawler replace (after archiving) the history of symbols the basis check refuses."""
+    cmd = [str(settings.vnstock.resolved_python()), "-X", "utf8", str(BACKFILL), "run", "--phase", "daily",
+           "--source", str(settings.vnstock.source)]
     cmd += ["--symbols", ",".join(symbols)] if symbols else ["--tiers", "0,1,2,3"]
+    cmd += ["--rebase"] if rebase else []
     return subprocess.run(cmd, cwd=str(ROOT)).returncode
 
 
@@ -95,15 +100,16 @@ def watchlist_symbols(settings: Settings) -> list[str]:
 
 def refresh(settings: Settings, *, now: dt.datetime, symbols: list[str] | None = None, full: bool = False,
             health: Callable[[Settings], Health] = vnstock_health,
-            crawl: Callable[[Settings, list[str] | None], int] = crawl_daily,
-            trigger: str = "manual") -> RefreshResult:
+            crawl: Callable[..., int] = crawl_daily,
+            trigger: str = "manual", rebase: bool = False) -> RefreshResult:
     scanner = init_database(settings.scanner_db, SCANNER_MIGRATIONS, db_kind="scanner", data_mode="real")
     try:
         closed = closed_dates(settings.scanner_db)
         session = expected_session(now, closed).isoformat()
         done = scanner.execute("SELECT run_id FROM analysis_run WHERE kind='ingest' AND session_date=? AND "
                                "status='completed'", (session,)).fetchone()
-        if done:
+        default_scope = not (full or symbols or rebase)    # a wider or explicit request is never skipped
+        if done and default_scope:
             return RefreshResult("already_completed", done[0], None, None, f"session {session} is already refreshed")
         lease_floor = utc_z(now - STALE_LEASE)          # a run that never finished (crash, power loss) is abandoned
         scanner.execute("UPDATE analysis_run SET status='abandoned', finished_at=?, error_code='STALE_LEASE' "
@@ -112,8 +118,12 @@ def refresh(settings: Settings, *, now: dt.datetime, symbols: list[str] | None =
             return RefreshResult("busy", None, "RUN_ACTIVE", None, "another run is active; not starting a second writer")
         attempt = 1 + scanner.execute("SELECT COUNT(*) FROM analysis_run WHERE kind='ingest' AND session_date=?",
                                       (session,)).fetchone()[0]
-        scanner.execute("INSERT INTO analysis_run(kind,session_date,trigger,status,attempt,started_at,code_version) "
-                        "VALUES('ingest',?,?,'running',?,?,?)", (session, trigger, attempt, utc_z(now), __version__))
+        # A wider request after a completed one is a new data vintage of the same session (ux_completed).
+        vintage = scanner.execute("SELECT COALESCE(MAX(vintage_seq)+1, 0) FROM analysis_run WHERE kind='ingest' AND "
+                                  "session_date=? AND status='completed'", (session,)).fetchone()[0]
+        scanner.execute("INSERT INTO analysis_run(kind,session_date,trigger,status,attempt,started_at,code_version,"
+                        "vintage_seq,supersedes_run_id) VALUES('ingest',?,?,'running',?,?,?,?,?)",
+                        (session, trigger, attempt, utc_z(now), __version__, vintage, done[0] if done else None))
         run_id = scanner.execute("SELECT max(run_id) FROM analysis_run").fetchone()[0]
 
         def finish(status, code=None, fresh=None, message=""):
@@ -126,7 +136,7 @@ def refresh(settings: Settings, *, now: dt.datetime, symbols: list[str] | None =
             return RefreshResult(status, run_id, code, fresh, message)
 
         try:
-            return _execute(settings, now, symbols, full, health, crawl, closed, finish, scanner)
+            return _execute(settings, now, symbols, full, health, crawl, closed, finish, scanner, rebase)
         except Exception as exc:
             finish("failed", type(exc).__name__.upper()[:60])   # class name only, never message text
             raise
@@ -134,7 +144,12 @@ def refresh(settings: Settings, *, now: dt.datetime, symbols: list[str] | None =
         scanner.close()
 
 
-def _execute(settings, now, symbols, full, health, crawl, closed, finish, scanner) -> RefreshResult:
+def _execute(settings, now, symbols, full, health, crawl, closed, finish, scanner, rebase=False) -> RefreshResult:
+    if settings.vnstock.source is None:
+        fresh = freshness_report(settings.crawl_db, now, closed).as_dict()
+        return finish("blocked", "VNSTOCK_SOURCE_MISSING", fresh,
+                      "blocked: no data source chosen. Store your key with `vnstock keys set <source>`, then set "
+                      "vnstock.source (dnse, fhsc, ssi or tcbs) in the config file or AIS_VNSTOCK__SOURCE.")
     h = health(settings)
     if not h.ok:
         fresh = freshness_report(settings.crawl_db, now, closed).as_dict()
@@ -142,13 +157,19 @@ def _execute(settings, now, symbols, full, health, crawl, closed, finish, scanne
                       f"blocked: {h.code}. Needs your action; last good data is kept and nothing is marked fresh.")
 
     scope = None if full else sorted(set(INDEX_SYMBOLS) | set(symbols or []) | set(watchlist_symbols(settings)))
-    rc = crawl(settings, scope)
+    rc = crawl(settings, scope, rebase=True) if rebase else crawl(settings, scope)
     if settings.crawl_db.exists():
         sync_calendar(settings.crawl_db, scanner, now)
         closed = closed_dates(settings.scanner_db)
     fresh = freshness_report(settings.crawl_db, now, closed).as_dict()
     if rc == 2:
-        return finish("blocked", "CRAWL_STOPPED", fresh, "the crawler stopped on a policy, auth or tier problem")
+        return finish("blocked", "CRAWL_STOPPED", fresh,
+                      "the crawler stopped on a policy, auth, source-key or tier problem")
+    if rc == 4:
+        return finish("partial", "BASIS_MISMATCH", fresh,
+                      "some symbols were not written: their new bars disagree with the stored history (different "
+                      "price basis or unit, or a re-adjustment); see the crawl log. Needs your decision: "
+                      "`ai-scanner refresh --rebase` replaces their history from the source (old rows are archived).")
     if rc not in (0, 3):
         return finish("failed", "CRAWL_FAILED", fresh, f"the crawler exited with code {rc}")
     if rc == 0 and fresh["status"] == "FRESH":

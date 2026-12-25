@@ -79,7 +79,7 @@ def cmd_refresh(args) -> int:
         n = 1500
         print(f"--all: about {n} calls at {CRAWL_DELAY_S} s spacing, roughly {n * CRAWL_DELAY_S / 3600:.1f} hours.")
     symbols = [s.strip().upper() for s in args.symbols.split(",") if s.strip()] if args.symbols else None
-    r = refresh(settings, now=_now(), symbols=symbols, full=args.all)
+    r = refresh(settings, now=_now(), symbols=symbols, full=args.all, rebase=args.rebase)
     print(f"refresh: {r.status}" + (f" ({r.error_code})" if r.error_code else "") + f" - {r.message}")
     if r.freshness:
         from ai_stock_scanner.ingest.sessions import Freshness
@@ -401,6 +401,9 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--config", type=Path, default=None)
     r.add_argument("--symbols", default="", help="extra comma-separated symbols (indices and watchlist are always included)")
     r.add_argument("--all", action="store_true", help="every live symbol: about 4 hours at the 10 s crawl spacing")
+    r.add_argument("--rebase", action="store_true",
+                   help="replace the history of symbols whose new bars disagree with the stored ones (a re-adjustment "
+                        "after a dividend or split); the old rows are archived, a different price unit is still refused")
     r.set_defaults(func=cmd_refresh)
     ru = sub.add_parser("run", help="analyse holdings, record alert events, write the digest, deliver to the inbox")
     ru.add_argument("--config", type=Path, default=None)

@@ -1,15 +1,25 @@
-"""Resumable vnstock (generation 5, Community) backfill into local SQLite.
+"""Resumable vnstock (generation 6) backfill into local SQLite.
+
+Generation 6 has no default source: every call names the one given by --source (the app passes its
+`vnstock.source` setting). Reading a source needs the user's own Open API key for it, stored by the user with
+`vnstock keys set <source>`; this script never reads or prints a key.
 
 Phases
-  refs    universe (exchange, VN100, ICB) + index symbols
-  daily   daily OHLCV from 2020-01-01 (adjusted, thousand VND as returned by vnstock)
+  refs    universe (exchange, VN100, ICB) + index symbols; sources without a symbol list keep the stored one
+  daily   daily OHLCV from 2020-01-01 (adjusted, thousand VND: the basis of the first, generation 5 backfill)
   1m      1-minute OHLCV from ~2023-08 (earliest available bar is ~2023-09-11)
 Priority tiers: 0 indices, 1 VN100, 2 other HOSE, 3 HNX + UPCoM, 4 DELISTED.
 
-Safety: fixed spacing between calls (default 10 s = the source's published
-Crawl-delay), stop on policy/auth problems, wait and retry on quota limits,
-idempotent inserts, no key is ever read or printed. Run with the vnstock venv:
-  & "$HOME\\.venv\\Scripts\\python.exe" scripts\\backfill\\backfill.py <command> ...
+Basis check: a daily top-up re-reads the last OVERLAP_DAYS of bars already stored and compares the closes. A
+different price basis or unit, or a re-adjustment after a corporate action, makes the new bars inconsistent with
+the stored history. Such a symbol is NOT written (job status 'mismatch', exit code 4) and needs a human decision.
+With --rebase (the human decision) a refused symbol's stored history is replaced, in one transaction, by the
+source's full history; the old rows are archived in daily_bars_superseded. A rebase is itself refused when the
+price unit differs (ratio outside NO_OVERLAP_RANGE) or the source's history would be shorter than the stored one.
+
+Safety: fixed spacing between calls (default 10 s), stop on policy/auth/credential problems, wait and retry on
+quota limits, idempotent inserts. Run with the vnstock venv:
+  & "$HOME\\.venv\\Scripts\\python.exe" scripts\\backfill\\backfill.py <command> --source <source> ...
 """
 from __future__ import annotations
 
@@ -18,6 +28,7 @@ import datetime as dt
 import hashlib
 import json
 import sqlite3
+import statistics
 import sys
 import time
 import warnings
@@ -44,6 +55,14 @@ INDEX_WINDOW_DAYS = 730      # index source returns at most ~1,000 rows per call
 INDEX_SYMBOLS = ["VNINDEX", "VN30", "VN100", "HNXINDEX", "UPCOMINDEX"]
 TIER_OF_EXCHANGE = {"HOSE": 2, "HNX": 3, "UPCOM": 3, "DELISTED": 4}
 PILOT_FIXED = {1: ["FPT", "VCB", "HPG", "SSI", "VNM"], 4: ["CTA", "KAC", "PSH", "NS2"]}
+SOURCES = ("dnse", "fhsc", "ssi", "tcbs")   # generation 6 sources that serve Vietnamese daily bars
+OVERLAP_DAYS = 14            # calendar days of stored bars re-read by a top-up to check the price basis
+BASIS_REL_TOL = 0.005        # closes agree when within 0.5% ...
+BASIS_ABS_TOL = 0.006        # ... or 0.006 (6 VND in thousand-VND prices: rounding of very cheap stocks)
+NO_OVERLAP_RANGE = (0.5, 2.0)  # with nothing to compare, a first new close outside this x the last stored is refused
+EXIT_MISMATCH = 4
+REBASE_START_SLACK_DAYS = 10   # the source's history may start this much later than the stored one (holidays)
+REBASE_UNIT_DAYS = 30          # stored days compared with the source's full history to rule out a unit change
 
 SCHEMA_DAILY = """
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
@@ -57,6 +76,10 @@ CREATE TABLE IF NOT EXISTS daily_bars(
   symbol TEXT, d TEXT, batch TEXT, open REAL, high REAL, low REAL, close REAL,
   volume INTEGER, source TEXT, retrieved_at TEXT,
   PRIMARY KEY(symbol, d, batch)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS daily_bars_superseded(
+  symbol TEXT, d TEXT, batch TEXT, open REAL, high REAL, low REAL, close REAL, volume INTEGER, source TEXT,
+  retrieved_at TEXT, superseded_at TEXT, reason TEXT,
+  PRIMARY KEY(symbol, d, batch, superseded_at)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS crawl_job(
   kind TEXT, symbol TEXT, win_start TEXT, win_end TEXT, status TEXT, rows INTEGER,
   attempts INTEGER DEFAULT 0, error_code TEXT, error_msg TEXT, requested_at TEXT,
@@ -78,13 +101,32 @@ class MaxCalls(Exception):
     """The per-run call budget (--max-calls) is used up."""
 
 
+LIMIT_CLASSES = {"RateLimitError", "RateLimitedError"}
+# Conditions a retry cannot fix: login, source key, entitlement, policy, a route the source lacks, a bad argument.
+FATAL_CLASSES = {"AuthError", "LoginRequiredError", "OtpRequiredError", "ChallengeRequiredError", "CredentialError",
+                 "EntitlementError", "PolicyError", "AccessDeniedError", "DataSourceBlockedError", "UnsupportedError",
+                 "InputError", "ClockSkewError"}
+FATAL_CODE_PARTS = ("EXPIRED", "POLICY", "DISABLED", "AUTH", "TIER_ROUTE", "CREDENTIAL", "ENTITLEMENT", "LOGIN",
+                    "ACCESS_DENIED", "BLOCKED", "UNSUPPORTED", "INPUT", "OTP")   # OTP: tcbs session not opened
+
+
+def _class_names(exc: BaseException) -> set[str]:
+    return {c.__name__ for c in type(exc).__mro__}
+
+
 def classify(exc: BaseException) -> str:
     code = str(getattr(exc, "code", "") or type(exc).__name__).upper()
-    if "LIMIT" in code:
+    names = _class_names(exc)
+    if "LIMIT" in code or names & LIMIT_CLASSES:
         return "limit"
-    if any(k in code for k in ("EXPIRED", "POLICY", "DISABLED", "AUTH", "TIER_ROUTE", "CREDENTIAL")):
+    if names & FATAL_CLASSES or any(k in code for k in FATAL_CODE_PARTS):
         return "fatal"
     return "transient"
+
+
+def unsupported(exc: BaseException) -> bool:
+    """The source cannot serve this route at all (generation 6 `UnsupportedError`)."""
+    return "UnsupportedError" in _class_names(exc) or "ROUTE_UNSUPPORTED" in str(getattr(exc, "code", "") or "").upper()
 
 
 def now_vn() -> dt.datetime:
@@ -109,11 +151,15 @@ def parse(s: str) -> dt.date:
 
 # --------------------------------------------------------------------------- sources
 class VnstockSource:
-    """Thin wrapper over vnstock 5. Returns (DataFrame[time,open,high,low,close,volume], meta)."""
+    """Thin wrapper over vnstock generation 6, bound to one named source.
+    Returns (DataFrame[time,open,high,low,close,volume], meta) with the default `v5` column profile."""
 
-    def __init__(self) -> None:
+    def __init__(self, source: str) -> None:
+        if source not in SOURCES:
+            raise ValueError(f"unknown source {source!r}; expected one of {', '.join(SOURCES)}")
         from vnstock import Market, Reference  # imported late so tests need no vnstock
 
+        self.source = source
         self._Market, self._Reference = Market, Reference
 
     @staticmethod
@@ -134,17 +180,25 @@ class VnstockSource:
         return df, self._meta(df, caught)
 
     def daily(self, symbol: str, start: str, end: str, is_index: bool = False):
-        h = self._Market().index(symbol) if is_index else self._Market().equity(symbol)
+        m = self._Market(self.source)
+        h = m.index(symbol) if is_index else m.equity(symbol)
         return self._ohlcv(h, start, end, "1D")
 
     def minute(self, symbol: str, start: str, end: str):
-        return self._ohlcv(self._Market().equity(symbol), start, end, "1m")
+        return self._ohlcv(self._Market(self.source).equity(symbol), start, end, "1m")
 
-    def universe(self) -> tuple[pd.DataFrame, list[str]]:
-        ref = self._Reference()
-        uni = ref.equity.list_by_exchange()
+    def universe(self) -> tuple[pd.DataFrame, list[str] | None]:
+        """(symbol list, VN100 members or None when the source has no group list).
+        Raises the source's UnsupportedError when it has no symbol list at all (tcbs, fhsc in vnstock 6.0)."""
+        ref = self._Reference(self.source)
+        uni = ref.equity.list()                      # generation 5: list_by_exchange()
         time.sleep(DELAY_S)
-        vn100 = list(ref.equity.list_by_group("VN100")["symbol"])
+        try:
+            vn100 = list(ref.equity.by_group(group="VN100")["symbol"])   # generation 5: list_by_group("VN100")
+        except Exception as e:  # noqa: BLE001 - only "route unsupported" is expected here
+            if not unsupported(e):
+                raise
+            vn100 = None
         return uni, vn100
 
 
@@ -168,6 +222,9 @@ class Backfill:
         self.db.executescript(SCHEMA_DAILY)
         self.idb.executescript(SCHEMA_INTRA)
         self.calls = 0
+        self.mismatches: list[str] = []
+        self.rebased: list[str] = []
+        self.rebase = False
         self.max_calls = None
         self._last_call = None
         self._waited_for_limit = 0
@@ -248,7 +305,18 @@ class Backfill:
 
     # -- reference data
     def refs(self):
-        uni, vn100 = self.src.universe()
+        try:
+            uni, vn100 = self.src.universe()
+        except Exception as e:  # noqa: BLE001 - a source without a symbol list is expected (tcbs, fhsc)
+            if not unsupported(e):
+                raise
+            n = self.db.execute("SELECT COUNT(*) FROM symbols").fetchone()[0]
+            self.log(f"refs: this source has no symbol list ({getattr(e, 'code', None) or type(e).__name__}); "
+                     f"keeping the {n} stored symbols")
+            return n
+        if vn100 is None:
+            vn100 = [r[0] for r in self.db.execute("SELECT symbol FROM symbols WHERE in_vn100=1")]
+            self.log(f"refs: this source has no VN100 member list; keeping the stored one ({len(vn100)} symbols)")
         vn100s = set(vn100)
         snap = now_vn().isoformat(timespec="seconds")
         rows = []
@@ -262,7 +330,13 @@ class Backfill:
                          int(r.symbol in vn100s), tier, snap))
         for s in INDEX_SYMBOLS:
             rows.append((s, "INDEX", s, "", 0, 0, snap))
-        self.db.executemany("INSERT OR REPLACE INTO symbols VALUES(?,?,?,?,?,?,?)", rows)
+        # Generation 6 symbol lists do not send icb_code_lv2 (used for the sector cap) and may omit the name:
+        # an empty new value never erases a stored one.
+        self.db.executemany(
+            "INSERT INTO symbols VALUES(?,?,?,?,?,?,?) ON CONFLICT(symbol) DO UPDATE SET exchange=excluded.exchange,"
+            " organ_name=COALESCE(NULLIF(excluded.organ_name,''), organ_name),"
+            " icb_code_lv2=COALESCE(NULLIF(excluded.icb_code_lv2,''), icb_code_lv2),"
+            " in_vn100=excluded.in_vn100, tier=excluded.tier, snapshot_at=excluded.snapshot_at", rows)
         self.db.executemany("INSERT OR IGNORE INTO universe_snapshot VALUES(?,?,?,?)",
                             [(snap, r[0], r[1], r[4]) for r in rows])
         self.db.commit()
@@ -290,37 +364,149 @@ class Backfill:
     # -- daily
     def do_daily(self, symbol, tier):
         """Equities: one window start..end. Indices (tier 0): the index source caps a call at ~1,000 rows,
-        so they are fetched in INDEX_WINDOW_DAYS windows."""
+        so they are fetched in INDEX_WINDOW_DAYS windows. A top-up (stored bars exist) starts its first window
+        OVERLAP_DAYS before the cursor and is written only if the overlap agrees with the stored closes."""
         end = self.end_date()
         cur = self._cursor("daily", symbol)
         if tier == 4 and cur:
             return "skip"
         start = (cur + dt.timedelta(days=1)) if cur else parse(DAILY_START)
         status = "skip"
+        check = cur is not None
         while start <= end:
-            stop = min(start + dt.timedelta(days=INDEX_WINDOW_DAYS - 1), end) if tier == 0 else end
-            ws, we = iso(start), iso(stop)
+            fetch_from = max(parse(DAILY_START), cur - dt.timedelta(days=OVERLAP_DAYS)) if check else start
+            stop = min(fetch_from + dt.timedelta(days=INDEX_WINDOW_DAYS - 1), end) if tier == 0 else end
+            ws, we = iso(fetch_from), iso(stop)
             try:
                 df, meta = self._call(self.src.daily, symbol, ws, we, tier == 0)
             except RuntimeError as e:
                 self._job("daily", symbol, ws, we, "failed", 0, "transient", str(e))
                 self.log(f"daily {symbol}: FAILED {e}")
                 return "failed"
+            if check:
+                check = False
+                reason = self._basis_mismatch(symbol, df, fetch_from, cur)
+                if reason and self.rebase:
+                    return self._rebase(symbol, tier, reason)
+                if reason:
+                    self._job("daily", symbol, ws, we, "mismatch", 0, "BASIS_MISMATCH", reason, meta)
+                    self.mismatches.append(symbol)
+                    self.log(f"daily {symbol}: NOT STORED - {reason}")
+                    return "mismatch"
             n = self._store_daily(symbol, df, meta)
+            if cur is not None and n == 0:
+                # An empty top-up is not progress (a source without this symbol, e.g. VN100 on tcbs, or a halt):
+                # recording it as done would move the cursor past sessions that were never fetched.
+                self._job("daily", symbol, ws, we, "empty", 0, "NO_BARS", meta=meta)
+                self.log(f"daily {symbol} tier{tier}: no bars {ws}..{we}; cursor kept at {iso(cur)}")
+                return "empty"
             self._job("daily", symbol, ws, we, "done", n, meta=meta)
             self.log(f"daily {symbol} tier{tier}: {n} rows {ws}..{we}")
             start = stop + dt.timedelta(days=1)
             status = "done"
         return status
 
-    def _store_daily(self, symbol, df, meta):
+    def _basis_mismatch(self, symbol, df, since: dt.date, cur: dt.date) -> str | None:
+        """None when freshly fetched bars agree with the stored history, else a short reason (no raw source text).
+        Compares closes on the overlapping days since..cur; with no overlapping day (a stock that did not trade),
+        only a gross unit change is caught: the first new close against the last stored close."""
         if df is None or len(df) == 0:
-            return 0
+            return None
+        new = {d: float(c) for d, c in zip(df["time"].dt.strftime("%Y-%m-%d"), df["close"]) if not pd.isna(c)}
+        old = self.db.execute("SELECT d, close FROM daily_bars WHERE symbol=? AND batch=? AND d BETWEEN ? AND ? "
+                              "AND close IS NOT NULL", (symbol, self.batch, iso(since), iso(cur))).fetchall()
+        pairs = [(new[d], c) for d, c in old if d in new]
+        if pairs:
+            off = [(n, o) for n, o in pairs if abs(n - o) > max(BASIS_REL_TOL * abs(o), BASIS_ABS_TOL)]
+            if not off:
+                return None
+            ratio = statistics.median(n / o for n, o in pairs if o)
+            return (f"closes differ from the stored history on {len(off)} of {len(pairs)} overlapping days "
+                    f"(new/stored median {ratio:.4g}): a different price basis or unit, or a re-adjustment after "
+                    f"a corporate action")
+        last = self.db.execute("SELECT close FROM daily_bars WHERE symbol=? AND batch=? AND d<=? AND close IS NOT NULL "
+                               "ORDER BY d DESC LIMIT 1", (symbol, self.batch, iso(cur))).fetchone()
+        if not last or not last[0] or not new:
+            return None
+        ratio = new[min(new)] / last[0]
+        lo, hi = NO_OVERLAP_RANGE
+        if lo <= ratio <= hi:
+            return None
+        return (f"no overlapping day to compare, and the first new close is {ratio:.4g} x the last stored close: "
+                f"probably a different price unit or basis")
+
+    def _rebase(self, symbol, tier, reason):
+        """Replace the stored daily history of one symbol (current batch) by the source's full history, after the
+        basis check refused a top-up. One transaction; the old rows are archived in daily_bars_superseded."""
+        end = self.end_date()
+        frames, meta, start = [], {}, parse(DAILY_START)
+        while start <= end:
+            stop = min(start + dt.timedelta(days=INDEX_WINDOW_DAYS - 1), end) if tier == 0 else end
+            try:
+                df, meta = self._call(self.src.daily, symbol, iso(start), iso(stop), tier == 0)
+            except RuntimeError as e:
+                self._job("rebase", symbol, DAILY_START, iso(end), "failed", 0, "transient", str(e))
+                self.log(f"rebase {symbol}: FAILED {e}")
+                return "failed"
+            if df is not None and len(df):
+                frames.append(df)
+            start = stop + dt.timedelta(days=1)
+        new = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame(columns=["time", "close"])
+        if len(new):
+            new = new.assign(_d=new["time"].dt.strftime("%Y-%m-%d")).drop_duplicates("_d", keep="last")
+        refuse = self._rebase_refusal(symbol, new)
+        if refuse:
+            self._job("rebase", symbol, DAILY_START, iso(end), "refused", 0, "REBASE_REFUSED", refuse, meta)
+            self.mismatches.append(symbol)
+            self.log(f"rebase {symbol}: REFUSED, stored history kept - {refuse}")
+            return "mismatch"
+        rows = self._daily_rows(symbol, new, meta)
+        stamp = now_vn().isoformat(timespec="seconds")
+        with self.db:                                          # archive, delete and insert commit together
+            self.db.execute("INSERT INTO daily_bars_superseded SELECT symbol,d,batch,open,high,low,close,volume,source,"
+                            "retrieved_at,?,? FROM daily_bars WHERE symbol=? AND batch=?",
+                            (stamp, reason, symbol, self.batch))
+            old = self.db.execute("DELETE FROM daily_bars WHERE symbol=? AND batch=?", (symbol, self.batch)).rowcount
+            self.db.executemany("INSERT INTO daily_bars VALUES(?,?,?,?,?,?,?,?,?,?)", rows)
+        self._job("rebase", symbol, DAILY_START, iso(end), "done", len(rows), None, reason, meta)
+        self._job("daily", symbol, DAILY_START, iso(end), "done", len(rows), meta=meta)   # moves the cursor
+        self.rebased.append(symbol)
+        self.log(f"rebase {symbol}: {old} stored rows archived and replaced by {len(rows)} rows from the source")
+        return "rebased"
+
+    def _rebase_refusal(self, symbol, new) -> str | None:
+        """Why the source's full history must not replace the stored one, or None."""
+        if len(new) == 0:
+            return "the source sent no history"
+        if (new["close"].astype(float) <= 0).any():
+            return "the source's history has non-positive closes"
+        first_old = self.db.execute("SELECT MIN(d) FROM daily_bars WHERE symbol=? AND batch=?",
+                                    (symbol, self.batch)).fetchone()[0]
+        first_new = new["_d"].min()
+        if first_old and parse(first_new) > parse(first_old) + dt.timedelta(days=REBASE_START_SLACK_DAYS):
+            return f"the source's history starts {first_new}, later than the stored {first_old}: it would be shortened"
+        recent = self.db.execute("SELECT d, close FROM daily_bars WHERE symbol=? AND batch=? AND close>0 "
+                                 "ORDER BY d DESC LIMIT ?", (symbol, self.batch, REBASE_UNIT_DAYS)).fetchall()
+        closes = dict(zip(new["_d"], new["close"].astype(float)))
+        ratios = [closes[d] / c for d, c in recent if d in closes]
+        if recent and not ratios:
+            return "no stored day to compare with the source's history, so the price unit cannot be confirmed"
+        lo, hi = NO_OVERLAP_RANGE
+        if ratios and not lo <= statistics.median(ratios) <= hi:
+            return f"source/stored price ratio {statistics.median(ratios):.4g}: a different price unit, not a re-adjustment"
+        return None
+
+    def _daily_rows(self, symbol, df, meta):
         d = df["time"].dt.strftime("%Y-%m-%d")
         ra = now_vn().isoformat(timespec="seconds")
         src = meta.get("source")
-        rows = [(symbol, a, self.batch, _f(o), _f(h), _f(l), _f(c), _i(v), src, ra)
+        return [(symbol, a, self.batch, _f(o), _f(h), _f(l), _f(c), _i(v), src, ra)
                 for a, o, h, l, c, v in zip(d, df["open"], df["high"], df["low"], df["close"], df["volume"])]
+
+    def _store_daily(self, symbol, df, meta):
+        if df is None or len(df) == 0:
+            return 0
+        rows = self._daily_rows(symbol, df, meta)
         self.db.executemany("INSERT OR IGNORE INTO daily_bars VALUES(?,?,?,?,?,?,?,?,?,?)", rows)
         self.db.commit()
         return len(rows)
@@ -376,9 +562,12 @@ class Backfill:
         self.db.close()
         self.idb.close()
 
-    def run(self, phases, tiers, only=None, max_calls=None):
-        """Returns exit code: 0 ok, 2 fatal stop, 3 stopped by max_calls."""
+    def run(self, phases, tiers, only=None, max_calls=None, rebase=False):
+        """Returns exit code: 0 ok, 2 fatal stop, 3 stopped by max_calls, 4 finished but some symbols were not
+        written because their new bars disagree with the stored history (basis check).
+        rebase=True replaces the history of such symbols instead (see _rebase)."""
         self.max_calls = None if max_calls is None else self.calls + max_calls
+        self.mismatches, self.rebased, self.rebase = [], [], rebase
         syms = self.symbols(tiers, only)
         self.log(f"run phases={phases} tiers={tiers} symbols={len(syms)} delay={self.delay}s")
         try:
@@ -394,6 +583,13 @@ class Backfill:
         except StopRun as e:
             self.log(f"STOPPED: {e}")
             return 2
+        if self.rebased:
+            self.log(f"rebased (history replaced, old rows archived) {len(self.rebased)} symbol(s): "
+                     f"{', '.join(self.rebased[:20])}{' ...' if len(self.rebased) > 20 else ''}")
+        if self.mismatches:
+            self.log(f"finished; calls this run: {self.calls}; NOT STORED (basis check) for {len(self.mismatches)} "
+                     f"symbol(s): {', '.join(self.mismatches[:20])}{' ...' if len(self.mismatches) > 20 else ''}")
+            return EXIT_MISMATCH
         self.log(f"finished; calls this run: {self.calls}")
         return 0
 
@@ -498,9 +694,17 @@ def main(argv=None):
     ap.add_argument("--pilot", action="store_true", help="24-symbol pilot set (+VNINDEX)")
     ap.add_argument("--max-calls", type=int, default=None)
     ap.add_argument("--delay", type=float, default=DELAY_S)
+    ap.add_argument("--source", choices=SOURCES, default=None,
+                    help="vnstock generation 6 data source (needs your key: vnstock keys set <source>)")
+    ap.add_argument("--rebase", action="store_true",
+                    help="replace (archive first) the history of symbols the basis check refuses, from the source")
     args = ap.parse_args(argv)
     LOGS.mkdir(exist_ok=True)
-    src = VnstockSource() if args.command in ("refs", "run") else None
+    if args.command in ("refs", "run") and not args.source:
+        print(f"no data source: pass --source ({', '.join(SOURCES)}); the app passes its vnstock.source setting",
+              file=sys.stderr)
+        return 2
+    src = VnstockSource(args.source) if args.command in ("refs", "run") else None
     bf = Backfill(src, delay=args.delay)
     if args.command == "refs":
         bf.refs()
@@ -515,7 +719,7 @@ def main(argv=None):
         only = set(filter(None, args.symbols.split(","))) or (bf.pilot_symbols() if args.pilot else None)
         phases = ["daily", "1m"] if args.phase == "all" else [args.phase]
         tiers = [int(t) for t in args.tiers.split(",")]
-        return bf.run(phases, tiers, only, args.max_calls)
+        return bf.run(phases, tiers, only, args.max_calls, rebase=args.rebase)
     return 0
 
 

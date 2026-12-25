@@ -4,6 +4,7 @@ Synthetic databases and fake health/crawl functions only: no network, no vnstock
 Run with the app environment:  & ".venv\\Scripts\\python.exe" -m unittest tests.test_ingest -v
 """
 import datetime as dt
+import os
 import sqlite3
 import sys
 import tempfile
@@ -170,7 +171,7 @@ class TestRefreshRun(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(self.tmp.cleanup)
-        self.settings = Settings(data_dir=Path(self.tmp.name))
+        self.settings = Settings(data_dir=Path(self.tmp.name), vnstock={"source": "tcbs"})
         days = list(weekdays(D(2026, 12, 1), D(2026, 12, 11)))
         make_crawl_db(self.settings.crawl_db, days, {"AAA": days}, {"AAA": "HOSE"})
         self.calls = []
@@ -274,6 +275,70 @@ class TestRefreshRun(unittest.TestCase):
     def test_error_code_is_extracted_without_keeping_raw_text(self):
         text = "Lỗi (VNSTOCK_AUTH_PROTOCOL): Máy chủ giấy phép trả về phản hồi không mong đợi\n  → pip install -U vnstock"
         self.assertEqual(rf.ERROR_CODE.search(text).group(1), "VNSTOCK_AUTH_PROTOCOL")
+
+    def settings_ignoring_env(self, **kw):
+        """Settings as the file/arguments give them: an AIS_VNSTOCK__SOURCE set on this machine would win."""
+        from unittest import mock
+        env = {k: v for k, v in os.environ.items() if k.upper() != "AIS_VNSTOCK__SOURCE"}
+        with mock.patch.dict(os.environ, env, clear=True):
+            return Settings(data_dir=Path(self.tmp.name), **kw)
+
+    def test_no_source_chosen_is_blocked_before_any_call(self):
+        s = self.settings_ignoring_env()
+        self.assertIsNone(s.vnstock.source)
+        probed = []
+        r = rf.refresh(s, now=self.NOW, health=lambda x: probed.append(x) or rf.Health(True),
+                       crawl=self.crawl_to(D(2026, 12, 14)))
+        self.assertEqual((r.status, r.error_code), ("blocked", "VNSTOCK_SOURCE_MISSING"))
+        self.assertEqual((self.calls, probed), ([], []))
+        self.assertEqual(r.freshness["status"], "STALE")
+
+    def test_unknown_source_is_refused_by_the_settings(self):
+        with self.assertRaises(ValueError):
+            self.settings_ignoring_env(vnstock={"source": "vci"})
+
+    def test_basis_mismatch_is_partial_and_never_fresh(self):
+        ok = lambda s: rf.Health(True)  # noqa: E731
+        r = rf.refresh(self.settings, now=self.NOW, health=ok, crawl=self.crawl_to(D(2026, 12, 14), rc=4))
+        self.assertEqual((r.status, r.error_code), ("partial", "BASIS_MISMATCH"))
+        self.assertIsNone(self.runs()[-1][2])                               # no data cutoff is claimed
+
+    def test_wider_request_after_a_completed_one_runs_as_the_next_vintage(self):
+        ok = lambda s: rf.Health(True)  # noqa: E731
+        first = rf.refresh(self.settings, now=self.NOW, health=ok, crawl=self.crawl_to(D(2026, 12, 14)))
+        self.assertEqual(first.status, "completed")
+        self.assertEqual(rf.refresh(self.settings, now=self.NOW, health=ok,
+                                    crawl=self.crawl_to(D(2026, 12, 14))).status, "already_completed")
+        wide = rf.refresh(self.settings, now=self.NOW, health=ok, crawl=self.crawl_to(D(2026, 12, 14)), full=True)
+        self.assertEqual(wide.status, "completed")
+        self.assertEqual(self.calls, [sorted(ss.INDEX_SYMBOLS), None])
+        c = connect(self.settings.scanner_db, readonly=True)
+        self.addCleanup(c.close)
+        self.assertEqual(c.execute("SELECT vintage_seq, supersedes_run_id FROM analysis_run WHERE status='completed' "
+                                   "ORDER BY run_id").fetchall(), [(0, None), (1, first.run_id)])
+
+    def test_rebase_is_passed_to_the_crawler_only_when_asked(self):
+        ok = lambda s: rf.Health(True)  # noqa: E731
+        seen = []
+
+        def crawl(settings, symbols, **kw):
+            seen.append(kw)
+            return self.crawl_to(D(2026, 12, 14))(settings, symbols)
+        rf.refresh(self.settings, now=self.NOW, health=ok, crawl=crawl)
+        rf.refresh(self.settings, now=self.NOW, health=ok, crawl=crawl, rebase=True)
+        self.assertEqual(seen, [{}, {"rebase": True}])
+        from unittest import mock
+        with mock.patch.object(rf.subprocess, "run", return_value=mock.Mock(returncode=0)) as run:
+            rf.crawl_daily(self.settings, None, rebase=True)
+        self.assertIn("--rebase", run.call_args.args[0])
+
+    def test_crawler_is_given_the_configured_source(self):
+        from unittest import mock
+        with mock.patch.object(rf.subprocess, "run", return_value=mock.Mock(returncode=0)) as run:
+            rf.crawl_daily(self.settings, ["VNINDEX", "FPT"])
+        cmd = run.call_args.args[0]
+        self.assertEqual(cmd[cmd.index("--source") + 1], self.settings.vnstock.source)   # AIS_ env may override
+        self.assertEqual(cmd[cmd.index("--symbols") + 1], "VNINDEX,FPT")
 
     def test_missing_vnstock_environment_is_reported_as_blocked_input(self):
         s = Settings(data_dir=Path(self.tmp.name), vnstock={"python": Path(self.tmp.name) / "nope" / "python.exe"})

@@ -59,6 +59,43 @@ class FakeSource:
         return df, {"source": "fake", "truncated": self.per_day * n_days > 20_000}
 
 
+class ScaledSource(FakeSource):
+    """Daily bars like FakeSource with prices multiplied by `scale` (a different unit or basis) plus `delta`;
+    `first_day` drops earlier rows (a stock that did not trade in the overlap)."""
+
+    def __init__(self, scale=1.0, delta=0.0, first_day=None, **kw):
+        super().__init__(**kw)
+        self.scale, self.delta, self.first_day = scale, delta, first_day
+
+    def daily(self, symbol, start, end, is_index=False):
+        df, meta = super().daily(symbol, start, end, is_index)
+        for c in ("open", "high", "low", "close"):
+            df[c] = df[c] * self.scale + self.delta
+        if self.first_day:
+            df = df[df["time"].dt.strftime("%Y-%m-%d") >= self.first_day].reset_index(drop=True)
+        return df, meta
+
+
+class Named(Exception):
+    """An exception whose class name imitates a vnstock 6 error class (tests need no vnstock)."""
+
+
+def vn6_error(class_name, code=None):
+    exc = type(class_name, (Named,), {})(class_name)
+    exc.code = code
+    return exc
+
+
+class UniverseSource:
+    def __init__(self, uni=None, vn100=None, error=None):
+        self.uni, self.vn100, self.error = uni, vn100, error
+
+    def universe(self):
+        if self.error:
+            raise self.error
+        return self.uni, self.vn100
+
+
 OPEN = []
 
 
@@ -228,6 +265,210 @@ class BackfillTests(unittest.TestCase):
         self.assertEqual(bf.classify(VnError("VNSTOCK_AUTH_HOURLY_LIMIT")), "limit")
         self.assertEqual(bf.classify(VnError("VNSTOCK_RELEASE_EXPIRED")), "fatal")
         self.assertEqual(bf.classify(ConnectionError("x")), "transient")
+
+    def test_classify_generation6_errors(self):
+        # codes and class names observed from vnstock 6.0.4 (CredentialError when no source key is stored)
+        self.assertEqual(bf.classify(vn6_error("CredentialError", "VNSTOCK_CREDENTIAL_MISSING")), "fatal")
+        self.assertEqual(bf.classify(vn6_error("UnsupportedError", "VNSTOCK_ROUTE_UNSUPPORTED")), "fatal")
+        self.assertEqual(bf.classify(vn6_error("InputError", "VNSTOCK_INPUT_PARAM")), "fatal")
+        self.assertEqual(bf.classify(vn6_error("EntitlementError")), "fatal")
+        self.assertEqual(bf.classify(VnError("VNSTOCK_SOURCE_OTP")), "fatal")          # tcbs: daily OTP session
+        self.assertEqual(bf.classify(vn6_error("OtpRequiredError")), "fatal")
+        self.assertEqual(bf.classify(vn6_error("RateLimitError")), "limit")
+        self.assertEqual(bf.classify(vn6_error("NetworkError")), "transient")
+        self.assertTrue(bf.unsupported(vn6_error("UnsupportedError")))
+        self.assertTrue(bf.unsupported(VnError("VNSTOCK_ROUTE_UNSUPPORTED")))
+        self.assertFalse(bf.unsupported(vn6_error("CredentialError", "VNSTOCK_CREDENTIAL_MISSING")))
+
+    def test_missing_source_key_stops_the_run_without_writing(self):
+        class NoKeySource(FakeSource):
+            def daily(self, symbol, start, end, is_index=False):
+                raise vn6_error("CredentialError", "VNSTOCK_CREDENTIAL_MISSING")
+
+        b = new_bf(NoKeySource(), self.tmp)
+        add_symbol(b, "AAA", 2)
+        add_symbol(b, "BBB", 2)
+        self.assertEqual(b.run(["daily"], [2]), 2)
+        self.assertEqual(self.count(b, "crawl_job"), 0)
+        self.assertEqual(self.count(b, "daily_bars"), 0)
+
+
+class BasisCheckTests(unittest.TestCase):
+    """A top-up re-reads OVERLAP_DAYS of stored bars and writes only when they agree (price basis and unit)."""
+
+    LATER = TODAY + dt.timedelta(days=7)
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = self._tmp.name
+        b = new_bf(FakeSource(), self.tmp)                     # history up to TODAY, closes 10.5 (thousand VND)
+        add_symbol(b, "AAA", 2)
+        add_symbol(b, "VNINDEX", 0, "INDEX")
+        b.run(["daily"], [0, 2])
+        self.before = b.db.execute("SELECT COUNT(*) FROM daily_bars WHERE symbol='AAA'").fetchone()[0]
+
+    def tearDown(self):
+        while OPEN:
+            OPEN.pop().close()
+        self._tmp.cleanup()
+
+    def topup(self, src, tiers=(2,)):
+        b = new_bf(src, self.tmp, today=self.LATER)
+        return b, b.run(["daily"], list(tiers))
+
+    def rows(self, b, symbol="AAA"):
+        return b.db.execute("SELECT COUNT(*) FROM daily_bars WHERE symbol=?", (symbol,)).fetchone()[0]
+
+    def test_agreeing_topup_rereads_the_overlap_and_stores_new_days(self):
+        src = FakeSource()
+        b, rc = self.topup(src, tiers=(0, 2))
+        self.assertEqual(rc, 0)
+        starts = {c[1]: c[2] for c in src.calls}
+        overlap_start = (TODAY - dt.timedelta(days=bf.OVERLAP_DAYS)).isoformat()
+        self.assertEqual(starts["AAA"], overlap_start)
+        self.assertEqual(starts["VNINDEX"], overlap_start)
+        self.assertEqual(self.rows(b), self.before + 5)        # 5 new weekdays, overlap rows not duplicated
+
+    def test_rounding_inside_tolerance_is_accepted(self):
+        b, rc = self.topup(ScaledSource(delta=0.004))          # 4 VND on a 10,500 VND close
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.rows(b), self.before + 5)
+
+    def test_different_unit_is_refused_and_nothing_is_written(self):
+        b, rc = self.topup(ScaledSource(scale=1000))           # VND instead of thousand VND
+        self.assertEqual(rc, bf.EXIT_MISMATCH)
+        self.assertEqual(self.rows(b), self.before)
+        job = b.db.execute("SELECT status, error_code, error_msg FROM crawl_job WHERE symbol='AAA' "
+                           "AND status='mismatch'").fetchone()
+        self.assertEqual(job[:2], ("mismatch", "BASIS_MISMATCH"))
+        self.assertIn("1000", job[2])
+        self.assertEqual(b.mismatches, ["AAA"])
+
+    def test_readjusted_history_is_refused(self):
+        b, rc = self.topup(ScaledSource(scale=0.97))           # a 3% re-adjustment after a dividend
+        self.assertEqual(rc, bf.EXIT_MISMATCH)
+        self.assertEqual(self.rows(b), self.before)
+
+    def test_refused_symbol_is_checked_again_next_run_and_recovers(self):
+        self.topup(ScaledSource(scale=1000))
+        b, rc = self.topup(FakeSource())                       # the cursor did not move, so the check runs again
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.rows(b), self.before + 5)
+
+    def test_unit_change_is_caught_without_an_overlapping_day(self):
+        first_new = (TODAY + dt.timedelta(days=1)).isoformat()
+        b, rc = self.topup(ScaledSource(scale=1000, first_day=first_new))
+        self.assertEqual(rc, bf.EXIT_MISMATCH)
+        self.assertEqual(self.rows(b), self.before)
+        b2, rc2 = self.topup(ScaledSource(scale=1.05, first_day=first_new))   # a normal move is not refused
+        self.assertEqual(rc2, 0)
+
+    def test_empty_topup_keeps_the_cursor(self):
+        b, _ = self.topup(ScaledSource(first_day="2099-01-01"))          # the source sends no bars at all
+        self.assertEqual(b.db.execute("SELECT status, error_code FROM crawl_job WHERE symbol='AAA' AND status!='done'")
+                         .fetchone(), ("empty", "NO_BARS"))
+        self.assertEqual(b._cursor("daily", "AAA"), TODAY)
+        src = FakeSource()
+        b2, rc = self.topup(src)                                          # a later run asks for the same days again
+        self.assertEqual(rc, 0)
+        self.assertEqual(src.calls[0][2], (TODAY - dt.timedelta(days=bf.OVERLAP_DAYS)).isoformat())
+        self.assertEqual(self.rows(b2), self.before + 5)
+
+    def rebase(self, src):
+        b = new_bf(src, self.tmp, today=self.LATER)
+        return b, b.run(["daily"], [2], rebase=True)
+
+    def test_rebase_replaces_a_readjusted_history_and_archives_the_old_rows(self):
+        b, rc = self.rebase(ScaledSource(scale=0.97))
+        self.assertEqual(rc, 0)
+        self.assertEqual(b.rebased, ["AAA"])
+        expected = len(pd.bdate_range(bf.DAILY_START, self.LATER))
+        self.assertEqual(self.rows(b), expected)                      # full history through the new end date
+        closes = {r[0] for r in b.db.execute("SELECT DISTINCT round(close,4) FROM daily_bars WHERE symbol='AAA'")}
+        self.assertEqual(closes, {round(10.5 * 0.97, 4)})               # one consistent series, no old rows left
+        arch = b.db.execute("SELECT COUNT(*), MIN(reason) FROM daily_bars_superseded WHERE symbol='AAA'").fetchone()
+        self.assertEqual(arch[0], self.before)
+        self.assertIn("re-adjustment", arch[1])
+        self.assertEqual(b._cursor("daily", "AAA"), self.LATER)
+        self.assertEqual(b.db.execute("SELECT status FROM crawl_job WHERE kind='rebase'").fetchone()[0], "done")
+        b2, rc2 = self.topup(ScaledSource(scale=0.97))                  # the next top-up agrees with the new series
+        self.assertEqual(rc2, 0)
+        self.assertEqual(b2.mismatches, [])
+
+    def test_rebase_refuses_a_different_unit(self):
+        b, rc = self.rebase(ScaledSource(scale=1000))
+        self.assertEqual(rc, bf.EXIT_MISMATCH)
+        self.assertEqual(self.rows(b), self.before)
+        self.assertEqual(b.db.execute("SELECT COUNT(*) FROM daily_bars_superseded").fetchone()[0], 0)
+        self.assertEqual(b.db.execute("SELECT status, error_code FROM crawl_job WHERE kind='rebase'").fetchone(),
+                         ("refused", "REBASE_REFUSED"))
+
+    def test_rebase_refuses_a_shorter_history(self):
+        b, rc = self.rebase(ScaledSource(scale=0.97, first_day="2024-01-01"))
+        self.assertEqual(rc, bf.EXIT_MISMATCH)
+        self.assertEqual(self.rows(b), self.before)
+
+    def test_rebase_leaves_agreeing_symbols_alone(self):
+        b, rc = self.rebase(FakeSource())
+        self.assertEqual((rc, b.rebased), (0, []))
+        self.assertEqual(self.rows(b), self.before + 5)
+        self.assertEqual(b.db.execute("SELECT COUNT(*) FROM daily_bars_superseded").fetchone()[0], 0)
+
+    def test_fresh_symbol_has_nothing_to_check(self):
+        b = new_bf(ScaledSource(scale=1000), self.tmp, today=self.LATER)
+        add_symbol(b, "NEW", 2)
+        self.assertEqual(b.do_daily("NEW", 2), "done")
+
+
+class RefsTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = self._tmp.name
+
+    def tearDown(self):
+        while OPEN:
+            OPEN.pop().close()
+        self._tmp.cleanup()
+
+    def stored(self, b):
+        return {r[0]: r[1:] for r in b.db.execute("SELECT symbol, exchange, organ_name, icb_code_lv2, in_vn100 FROM symbols")}
+
+    def test_source_without_symbol_list_keeps_the_stored_one(self):
+        b = new_bf(UniverseSource(error=vn6_error("UnsupportedError", "VNSTOCK_ROUTE_UNSUPPORTED")), self.tmp)
+        b.db.execute("INSERT INTO symbols VALUES('FPT','HOSE','FPT Corp','8300',1,1,'t')")
+        self.assertEqual(b.refs(), 1)
+        self.assertEqual(self.stored(b)["FPT"], ("HOSE", "FPT Corp", "8300", 1))
+
+    def test_other_errors_are_not_swallowed(self):
+        b = new_bf(UniverseSource(error=vn6_error("CredentialError", "VNSTOCK_CREDENTIAL_MISSING")), self.tmp)
+        with self.assertRaises(Named):
+            b.refs()
+
+    def test_new_list_without_icb_keeps_stored_sector_and_vn100_flags(self):
+        uni = pd.DataFrame({"symbol": ["FPT", "AAA"], "exchange": ["HOSE", "HNX"], "organ_name": ["", "A Co"]})
+        b = new_bf(UniverseSource(uni=uni, vn100=None), self.tmp)
+        b.db.execute("INSERT INTO symbols VALUES('FPT','HOSE','FPT Corp','8300',1,1,'t')")
+        b.refs()
+        got = self.stored(b)
+        self.assertEqual(got["FPT"], ("HOSE", "FPT Corp", "8300", 1))   # name, sector and VN100 flag kept
+        self.assertEqual(got["AAA"], ("HNX", "A Co", "", 0))
+        self.assertIn("VNINDEX", got)
+
+
+class MainTests(unittest.TestCase):
+    def test_run_without_a_source_exits_2_before_importing_vnstock(self):
+        import contextlib
+        import io
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(bf.main(["run", "--phase", "daily", "--symbols", "FPT"]), 2)
+        self.assertIn("--source", err.getvalue())
+
+    def test_unknown_source_is_rejected(self):
+        import contextlib
+        import io
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            bf.main(["run", "--source", "vci"])
 
 
 if __name__ == "__main__":

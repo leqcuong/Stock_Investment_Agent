@@ -33,9 +33,15 @@ class Account(_Strict):
     as_of: dt.date | None = None                          # the day equity and cash were read; older than 3 days = stale
 
 
+VnstockSource = Literal["dnse", "fhsc", "ssi", "tcbs"]
+
+
 class Vnstock(_Strict):
-    """The vnstock environment is separate from this app's (ADR-005): it is only ever run as a subprocess."""
+    """The vnstock environment is separate from this app's (ADR-005): it is only ever run as a subprocess.
+    vnstock generation 6 has no default data source: `source` is the one place it is named. The user holds that
+    source's Open API key (`vnstock keys set <source>`); the key never goes in this file."""
     python: Path | None = None     # None: the standard location ~/.venv/Scripts/python.exe
+    source: VnstockSource | None = None   # None: not chosen yet, so a refresh is blocked (never guessed)
 
     def resolved_python(self) -> Path:
         return self.python or Path.home() / ".venv" / "Scripts" / "python.exe"
