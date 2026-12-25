@@ -16,9 +16,10 @@ def _fmt(sql: str) -> str:
     return sql.replace("@TS", _TS).replace("@DATE", _DATE)
 
 
-def _immutable(prefix: str, table: str, what: str, key_cols: tuple[str, ...]) -> str:
-    """UPDATE, DELETE and INSERT-over-existing-key guards for an append-only table."""
-    exists = " OR ".join(f"{c}=NEW.{c}" for c in key_cols)
+def _immutable(prefix: str, table: str, what: str, key_cols: tuple[str, ...], composite: bool = False) -> str:
+    """UPDATE, DELETE and INSERT-over-existing-key guards for an append-only table. `key_cols` are separate unique keys,
+    or with composite=True the columns of one key."""
+    exists = (" AND " if composite else " OR ").join(f"{c}=NEW.{c}" for c in key_cols)
     return (f"CREATE TRIGGER {prefix}_no_update BEFORE UPDATE ON {table} BEGIN SELECT RAISE(ABORT,'{what} immutable'); END;\n"
             f"CREATE TRIGGER {prefix}_no_delete BEFORE DELETE ON {table} BEGIN SELECT RAISE(ABORT,'{what} immutable'); END;\n"
             f"CREATE TRIGGER {prefix}_no_replace BEFORE INSERT ON {table} WHEN EXISTS(SELECT 1 FROM {table} WHERE {exists})\n"
@@ -281,7 +282,18 @@ CREATE TABLE trade_plan_link(
 CREATE INDEX ix_tpl_plan ON trade_plan_link(plan_key);
 """ + _immutable("tpl", "trade_plan_link", "trade_plan_link", ("trade_id",)))
 
-APP_STATE_MIGRATIONS = [(1, APP_STATE_V1), (2, APP_STATE_V2), (3, APP_STATE_V3)]
+# S11a: the owner has seen that a held name's price history was replaced (refresh --rebase). Append-only: one row per
+# (ticker, rebase date); a later rebase of the same name shows the warning again.
+APP_STATE_V4 = _fmt("""
+CREATE TABLE rebase_ack(
+  ack_id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ticker TEXT NOT NULL,
+  rebase_date TEXT NOT NULL CHECK(rebase_date GLOB '@DATE'),
+  acked_at TEXT NOT NULL CHECK(acked_at GLOB '@TS'),
+  UNIQUE(ticker, rebase_date));
+""" + _immutable("ra", "rebase_ack", "rebase_ack", ("ack_id",)))
+
+APP_STATE_MIGRATIONS = [(1, APP_STATE_V1), (2, APP_STATE_V2), (3, APP_STATE_V3), (4, APP_STATE_V4)]
 
 
 # ---------------------------------------------------------------------------------------------- scanner v4 (S5)
@@ -295,3 +307,79 @@ CREATE TABLE restore_epoch(
 """ + _immutable("re", "restore_epoch", "restore_epoch", ("epoch_id",)))
 
 SCANNER_MIGRATIONS = [(1, SCANNER_V1), (2, SCANNER_V2), (3, SCANNER_V3), (4, SCANNER_V4)]
+
+
+# ---------------------------------------------------------------------------------------------- scanner v5 (S6)
+# The daily snapshot written by `run` in its own transaction: one market_context row and one stock_snapshot row per
+# stock for each (session, vintage). Append-only; screens read the newest and never recompute (spec v2 6.3).
+SCANNER_V5 = _fmt("""
+CREATE TABLE market_context(
+  session_date TEXT NOT NULL CHECK(session_date GLOB '@DATE'),
+  vintage_seq INTEGER NOT NULL,
+  run_id INTEGER NOT NULL REFERENCES analysis_run(run_id),
+  asof TEXT CHECK(asof IS NULL OR asof GLOB '@DATE'),
+  status TEXT NOT NULL CHECK(status IN ('OK','NO_INDEX','EMPTY')),
+  state TEXT NOT NULL CHECK(state IN ('STRONGER','WEAKER','MIXED','UNKNOWN')),
+  payload_json TEXT NOT NULL,
+  created_at TEXT NOT NULL CHECK(created_at GLOB '@TS'),
+  PRIMARY KEY(session_date, vintage_seq));
+""" + _immutable("mc", "market_context", "market_context", ("session_date", "vintage_seq"), composite=True) + """
+CREATE TABLE stock_snapshot(
+  session_date TEXT NOT NULL,
+  vintage_seq INTEGER NOT NULL,
+  symbol TEXT NOT NULL,
+  run_id INTEGER NOT NULL REFERENCES analysis_run(run_id),
+  metrics_json TEXT NOT NULL,
+  criteria_json TEXT NOT NULL,
+  groups_json TEXT NOT NULL,
+  comment_codes_json TEXT NOT NULL,
+  PRIMARY KEY(session_date, vintage_seq, symbol),
+  FOREIGN KEY(session_date, vintage_seq) REFERENCES market_context(session_date, vintage_seq)) WITHOUT ROWID;
+CREATE INDEX ix_snapshot_symbol ON stock_snapshot(symbol, session_date, vintage_seq);
+""" + _immutable("ss", "stock_snapshot", "stock_snapshot", ("session_date", "vintage_seq", "symbol"), composite=True))
+
+SCANNER_MIGRATIONS = [(1, SCANNER_V1), (2, SCANNER_V2), (3, SCANNER_V3), (4, SCANNER_V4), (5, SCANNER_V5)]
+
+
+# ---------------------------------------------------------------------------------------------- scanner v6 (S8)
+# Watchlist states, one row per watched ticker per run (like holding_state_log). REMOVED marks a ticker taken off the
+# watchlist, so adding it again later starts from "none". "Latest" is a view; the previous session's state is a query.
+SCANNER_V6 = _fmt("""
+CREATE TABLE watchlist_state_log(
+  log_id INTEGER PRIMARY KEY AUTOINCREMENT,
+  run_id INTEGER NOT NULL REFERENCES analysis_run(run_id),
+  ticker TEXT NOT NULL,
+  session_date TEXT NOT NULL CHECK(session_date GLOB '@DATE'),
+  vintage_seq INTEGER NOT NULL,
+  state TEXT NOT NULL CHECK(state IN ('ENTRY_SETUP','WAIT','WEAKENING','INSUFFICIENT_DATA','HELD','REMOVED')),
+  status_json TEXT NOT NULL,
+  created_at TEXT NOT NULL CHECK(created_at GLOB '@TS'));
+CREATE INDEX ix_wsl_ticker ON watchlist_state_log(ticker, log_id);
+""" + _immutable("wsl", "watchlist_state_log", "watchlist_state_log", ("log_id",)) + """
+CREATE VIEW watchlist_state_latest AS
+SELECT l.ticker, l.state, l.session_date, l.vintage_seq, l.run_id, l.log_id
+FROM watchlist_state_log l JOIN (SELECT ticker, MAX(log_id) AS m FROM watchlist_state_log GROUP BY ticker) x ON x.m = l.log_id;
+""")
+
+# S10 (spec v2 F9): what happened to each buy plan by its time exit (t+11). Written once, by `run`, when the plan has
+# matured or can never be measured; NOT_MATURED is never stored. Prices are the vendor's adjusted opens in VND.
+SCANNER_V7 = _fmt("""
+CREATE TABLE plan_result(
+  plan_key TEXT PRIMARY KEY,
+  ticker TEXT NOT NULL,
+  signal_session TEXT NOT NULL CHECK(signal_session GLOB '@DATE'),
+  entry_session TEXT NOT NULL CHECK(entry_session GLOB '@DATE'),
+  exit_session TEXT CHECK(exit_session IS NULL OR exit_session GLOB '@DATE'),
+  status TEXT NOT NULL CHECK(status IN ('FILLED','NOT_FILLED','ENTRY_UNOBSERVED','CA_UNRESOLVED')),
+  open_entry_vnd INTEGER,
+  open_exit_vnd INTEGER,
+  ret_net REAL,
+  stop_hit INTEGER CHECK(stop_hit IS NULL OR stop_hit IN (0,1)),
+  stop_hit_session TEXT,
+  detail_json TEXT NOT NULL,
+  run_id INTEGER NOT NULL REFERENCES analysis_run(run_id),
+  created_at TEXT NOT NULL CHECK(created_at GLOB '@TS')) WITHOUT ROWID;
+""" + _immutable("pr", "plan_result", "plan_result", ("plan_key",)))
+
+SCANNER_MIGRATIONS = [(1, SCANNER_V1), (2, SCANNER_V2), (3, SCANNER_V3), (4, SCANNER_V4), (5, SCANNER_V5), (6, SCANNER_V6),
+                      (7, SCANNER_V7)]

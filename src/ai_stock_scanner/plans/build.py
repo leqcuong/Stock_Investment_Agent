@@ -1,9 +1,9 @@
-"""Turn a baseline scan file into buy plans: entry band, default stop, time exit, sizing, evidence. Saves them to
+"""Turn baseline scan candidates into buy plans: entry band, default stop, time exit, sizing, evidence. Saves them to
 scanner.sqlite only when the inputs are current. A stale or mismatched scan is shown as a preview and never saved
 (STALE_INPUT: an old ranking must not read like tomorrow's setup).
 
-The scan itself (RS20 ranking over the whole universe) runs in the vnstock environment and writes a CSV; this module
-only reads that file. Nothing here fetches data or places an order.
+Candidates come from either the daily snapshot (`run`, S9) or a CSV written by scripts/scan/rs20_scan.py in the vnstock
+environment (`buy scan`). Both go through `build_from_candidates`. Nothing here fetches data or places an order.
 """
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ import datetime as dt
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from ai_stock_scanner.analysis.features import PRICE_UNIT
 from ai_stock_scanner.config import Settings
 from ai_stock_scanner.holdings.ledger import replay
 from ai_stock_scanner.holdings.commands import load_trades
@@ -50,11 +51,17 @@ def assumption_notes(settings: Settings) -> list[str]:
 
 
 def build_plans(settings: Settings, csv_path: Path, now: dt.datetime, *, save: bool = True) -> BuildResult:
-    closed = closed_dates(settings.scanner_db)
-    asof = expected_session(now, closed)
     sig = en.signal_date_from_name(csv_path)
     if sig is None:
         raise en.ScanFileError(f"{csv_path.name}: the file name must end with _YYYY-MM-DD.csv (the signal session)")
+    return build_from_candidates(settings, sig, en.read_scan_csv(csv_path), now, save=save)
+
+
+def build_from_candidates(settings: Settings, sig: str, all_cands: list[en.Candidate], now: dt.datetime, *, save: bool = True,
+                          statuses: list[dict] | None = None) -> BuildResult:
+    """`sig`: the signal session of the ranking. `statuses`: holding statuses already computed by the caller."""
+    closed = closed_dates(settings.scanner_db)
+    asof = expected_session(now, closed)
     sig_date = dt.date.fromisoformat(sig)
     fresh = freshness_report(settings.crawl_db, now, closed).as_dict() if settings.crawl_db.exists() else {"status": "EMPTY"}
     reasons = []
@@ -64,7 +71,6 @@ def build_plans(settings: Settings, csv_path: Path, now: dt.datetime, *, save: b
         reasons.append(f"local price data is {fresh.get('status', 'EMPTY').lower()} (latest bar {fresh.get('latest_bar')})")
     out = BuildResult(sig, asof.isoformat(), bool(reasons), reasons)
 
-    all_cands = en.read_scan_csv(csv_path)
     picked = en.pick(all_cands, settings.sizing)
     out.candidates_in_file = len(all_cands)
     if not picked:
@@ -83,7 +89,8 @@ def build_plans(settings: Settings, csv_path: Path, now: dt.datetime, *, save: b
             book, hplans = replay(load_trades(app)), load_holding_plans(app)
         else:
             book, hplans = {}, {}
-        statuses = [s.as_dict() for s in monitor_holdings(settings, now).statuses]
+        if statuses is None:
+            statuses = [s.as_dict() for s in monitor_holdings(settings, now).statuses]
         today = now.astimezone(dt.timezone(dt.timedelta(hours=7))).date()
         account = si.build_account(settings, today=today, asof=asof, book=book, holding_plans=hplans, statuses=statuses,
                                    crawl=crawl, closed=closed, index_sigma=idx_sigma)
@@ -104,13 +111,11 @@ def build_plans(settings: Settings, csv_path: Path, now: dt.datetime, *, save: b
                           price_age=price_age, themes=(icb[0],) if icb and icb[0] else None, sigma20=s_eff)
             eng_plans.append(ep)
             mkts[c.symbol] = eng.Market(median20_volume=si.median20_volume(series))
-            rows.append((c, band, stop, stop_pct, ep, s_eff, s_note, price_age))
+            rows.append((c, band, stop, stop_pct, ep, s_eff, s_note, price_age, series))
         personal = si.size_all(eng_plans, mkts, account, cfg)
-        for (c, band, stop, stop_pct, ep, s_eff, s_note, price_age), pers in zip(rows, personal):
-            at_ceiling = False
-            if crawl is not None:
-                prev = [x for x in si.load_series(crawl, c.symbol) if x[0] < sig][-1:]
-                at_ceiling = bool(prev) and closed_at_ceiling(c.exchange, c.close_vnd, round(prev[0][1] * si.PRICE_UNIT))
+        for (c, band, stop, stop_pct, ep, s_eff, s_note, price_age, series), pers in zip(rows, personal):
+            prev = [x for x in series if x[0] < sig][-1:]
+            at_ceiling = bool(prev) and closed_at_ceiling(c.exchange, c.close_vnd, round(prev[0][1] * PRICE_UNIT))
             sizing = {"personal": pers,
                       "hypothetical": si.hypothetical_ladder(ep, mkts[c.symbol], cfg, settings.sizing.reference_equities_vnd),
                       "sigma_eff": None if s_eff is None else str(s_eff), "sigma_note": s_note, "price_age_sessions": price_age,

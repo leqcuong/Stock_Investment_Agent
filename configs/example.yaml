@@ -13,6 +13,7 @@ vnstock:
   python: null           # null: ~/.venv/Scripts/python.exe (the separate vnstock environment, run as a subprocess)
   source: null           # vnstock 6 data source: dnse | fhsc | ssi | tcbs. Store its key yourself first:
                          #   vnstock keys set <source>   (never put the key in this file). null = refresh is blocked
+  session_warn_hours: 2  # EXPERIMENTAL: the board warns when the source's session (TCBS: daily OTP) ends sooner
 sell_rules:              # EXPERIMENTAL defaults: not validated by any research track
   time_exit_sessions: 10
   trail_atr_multiple: 3.0
@@ -36,3 +37,16 @@ backup:                  # verified copies of app_state.sqlite and scanner.sqlit
   keep: 14
   max_age_hours: 36
   min_interval_minutes: 60
+analysis:                # daily snapshot and board: EXPERIMENTAL thresholds (the R06 baseline values are fixed in code)
+  breadth_min: 0.5       # market breadth is "wide" when at least this share of eligible names closes above SMA20
+  sector_min_names: 5    # a sector with fewer eligible names shows "too few names" instead of a median
+  min_ranked: 30         # fewer eligible names: no RS20 percentile is given
+  near_stop_pct: 0.03    # a held stock closing within 3% above its stop is pointed out
+  coverage_min: 0.8      # share of liquid names with a price on the session; below it the scan makes no buy plans
+  near_pct_band: 10      # "near" (Gần đạt): above SMA20 with RS20 percentile within this many points below 90, or the reverse
+
+fundamentals:            # quarterly financial statements via vnstock (spec v3 S11b); `ai-scanner fundamentals` fetches them
+  source: null           # fhsc to fetch; store its Open API key with `vnstock keys set fhsc` (never in this file)
+  max_symbols: 50        # names of interest per run: held, watched, open plans, then candidates/near (about 75 s each)
+  refetch_days: 7        # a name fetched more recently than this is skipped
+  key_warn_days: 5       # remind this many days before the source retires its key (FHSC keys last 30 days)

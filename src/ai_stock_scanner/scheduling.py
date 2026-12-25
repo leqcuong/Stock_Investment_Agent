@@ -8,6 +8,7 @@ decides from the exchange calendar and the run table whether there is anything t
 Runs only while you are logged on (InteractiveToken, no stored password); "run whether logged on or not" is refused.
 Whether the resume trigger fires on this laptop's Modern Standby is untested (ADR-005 P6): logon plus the digest's
 LATE label are the fallback.
+A second, optional task (`schedule xml --task fundamentals`) reads financial statements weekly, Saturday 09:00.
 """
 from __future__ import annotations
 
@@ -17,21 +18,15 @@ from pathlib import Path
 from xml.sax.saxutils import escape
 
 TASK_NAME = "AI Stock Scanner daily run"
+FUNDAMENTALS_TASK = "AI Stock Scanner weekly statements"
 RESUME_QUERY = ("<QueryList><Query Id=\"0\" Path=\"System\"><Select Path=\"System\">*[System[Provider[@Name='Microsoft-Windows-"
                 "Power-Troubleshooter'] and EventID=1]]</Select></Query></QueryList>")
 
 
 def task_xml(exe: Path, workdir: Path, *, config: Path | None = None, daily_at: dt.time = dt.time(15, 40),
              first_day: dt.date | None = None) -> str:
-    args = "run --auto --quiet" + (f' --config "{config}"' if config else "")
     start = dt.datetime.combine(first_day or dt.date.today(), daily_at).strftime("%Y-%m-%dT%H:%M:%S")
-    return f"""<?xml version="1.0" encoding="UTF-16"?>
-<Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
-  <RegistrationInfo>
-    <Description>Analyses holdings after the Vietnam close, writes the digest and a verified backup. Analysis only: it never places an order.</Description>
-  </RegistrationInfo>
-  <Triggers>
-    <CalendarTrigger>
+    triggers = f"""    <CalendarTrigger>
       <StartBoundary>{start}</StartBoundary>
       <Enabled>true</Enabled>
       <ScheduleByDay><DaysInterval>1</DaysInterval></ScheduleByDay>
@@ -40,7 +35,36 @@ def task_xml(exe: Path, workdir: Path, *, config: Path | None = None, daily_at: 
     <EventTrigger>
       <Enabled>true</Enabled>
       <Subscription>{escape(RESUME_QUERY)}</Subscription>
-    </EventTrigger>
+    </EventTrigger>"""
+    return _xml("Analyses holdings after the Vietnam close, writes the digest and a verified backup. Analysis only: it never "
+                "places an order.", triggers, "run --auto --quiet", exe, workdir, config, "PT1H")
+
+
+def fundamentals_task_xml(exe: Path, workdir: Path, *, config: Path | None = None, at: dt.time = dt.time(9, 0),
+                          first_day: dt.date | None = None) -> str:
+    """Weekly, Saturday morning (no session, no price refresh competing): `ai-scanner fundamentals` reads the statements
+    that are due. A missed Saturday runs when the machine is next on (StartWhenAvailable)."""
+    day = first_day or dt.date.today()
+    day += dt.timedelta(days=(5 - day.weekday()) % 7)
+    start = dt.datetime.combine(day, at).strftime("%Y-%m-%dT%H:%M:%S")
+    triggers = f"""    <CalendarTrigger>
+      <StartBoundary>{start}</StartBoundary>
+      <Enabled>true</Enabled>
+      <ScheduleByWeek><WeeksInterval>1</WeeksInterval><DaysOfWeek><Saturday /></DaysOfWeek></ScheduleByWeek>
+    </CalendarTrigger>"""
+    return _xml("Reads the quarterly financial statements of the names of interest through vnstock (your own key). Analysis "
+                "only: it never places an order.", triggers, "fundamentals", exe, workdir, config, "PT3H")
+
+
+def _xml(description: str, triggers: str, args: str, exe: Path, workdir: Path, config: Path | None, limit: str) -> str:
+    args += f' --config "{config}"' if config else ""
+    return f"""<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Description>{escape(description)}</Description>
+  </RegistrationInfo>
+  <Triggers>
+{triggers}
   </Triggers>
   <Principals>
     <Principal id="Author">
@@ -54,7 +78,7 @@ def task_xml(exe: Path, workdir: Path, *, config: Path | None = None, daily_at: 
     <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
     <StartWhenAvailable>true</StartWhenAvailable>
     <WakeToRun>false</WakeToRun>
-    <ExecutionTimeLimit>PT1H</ExecutionTimeLimit>
+    <ExecutionTimeLimit>{limit}</ExecutionTimeLimit>
     <Enabled>true</Enabled>
   </Settings>
   <Actions Context="Author">
@@ -81,10 +105,10 @@ def clock_warning(now: dt.datetime | None = None) -> str | None:
     return None
 
 
-def task_status(run=subprocess.run) -> tuple[bool, str]:
+def task_status(run=subprocess.run, name: str = TASK_NAME) -> tuple[bool, str]:
     """(registered, detail) from a read-only `schtasks /Query`. Registering is left to the owner."""
     try:
-        r = run(["schtasks", "/Query", "/TN", TASK_NAME, "/FO", "LIST"], capture_output=True, text=True, timeout=20)
+        r = run(["schtasks", "/Query", "/TN", name, "/FO", "LIST"], capture_output=True, text=True, timeout=20)
     except (OSError, subprocess.SubprocessError) as exc:
         return False, f"could not query the scheduler ({type(exc).__name__})"
     return (r.returncode == 0), ("registered" if r.returncode == 0 else "not registered")

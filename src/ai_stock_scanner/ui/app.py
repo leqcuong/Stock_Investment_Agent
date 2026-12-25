@@ -1,33 +1,46 @@
-"""The local web screens: Overview, Holdings, Buy plans, Inbox, Journal, System.
+"""The local web screens: Board, Overview, Holdings, Buy plans, Inbox, Journal, System.
 
 A deliberately small server (standard library only): it is bound to 127.0.0.1, checks the Host header (DNS-rebinding),
 requires a per-process token on every form post (CSRF) and a same-origin Origin header when one is sent, sends no cookies and
 loads nothing from the network. All writes go through `holdings/commands.py`, the single writer of app_state.sqlite; the
 screens add no rules of their own. `App.handle` takes a request and returns a response without any socket, so it is tested
 directly. Nothing here places an order.
+
+The board (/board, S7) is the one page with a script: /static/board.js draws its chart from the read-only JSON of /api/bars.
+Its CSP allows scripts and fetches from this origin only; every other page keeps the no-script policy. /static/ serves a
+fixed list of files that ship with the package (docs/THIRD_PARTY.md).
 """
 from __future__ import annotations
 
 import datetime as dt
+import json
 import secrets
 import sys
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from ai_stock_scanner import scheduling
 from ai_stock_scanner.alerts.inbox import list_inbox
 from ai_stock_scanner.alerts.run import latest_digest
+from ai_stock_scanner.analysis import chart as ch
+from ai_stock_scanner.analysis import fundamentals as fu
+from ai_stock_scanner.analysis import snapshot as sn
 from ai_stock_scanner.backup import service as bk
 from ai_stock_scanner.config import Settings
 from ai_stock_scanner.holdings import commands as hc
 from ai_stock_scanner.holdings.ledger import replay
-from ai_stock_scanner.holdings.monitor import monitor_holdings
-from ai_stock_scanner.ingest.sessions import VN_TZ, closed_dates, expected_session, freshness_report, render_freshness
+from ai_stock_scanner.holdings.monitor import load_plans, monitor_holdings, rebase_notices
+from ai_stock_scanner.ingest.progress import running_tasks
+from ai_stock_scanner.ingest.refresh import key_status, session_status
+from ai_stock_scanner.ingest.sessions import VN_TZ, closed_dates, expected_session, freshness_report, render_freshness, sessions_between
+from ai_stock_scanner.plans import results as pr
 from ai_stock_scanner.plans import store as plan_store
 from ai_stock_scanner.plans.entry import ScanFileError
 from ai_stock_scanner.storage.db import connect, init_database, sqlite_wal_reset_safe
 from ai_stock_scanner.storage.schema import APP_STATE_MIGRATIONS
+from ai_stock_scanner.ui import board as bd
 from ai_stock_scanner.ui import views as v
 
 MAX_BODY = 64 * 1024
@@ -35,6 +48,15 @@ PAGES = {"/", "/holdings", "/plans", "/inbox", "/journal", "/system"}
 TITLES = {"/": "Overview", "/holdings": "Holdings", "/plans": "Buy plans", "/inbox": "Inbox", "/journal": "Journal", "/system": "System"}
 SECURITY = {"Cache-Control": "no-store", "X-Frame-Options": "DENY", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
             "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"}
+BOARD_CSP = ("default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; form-action 'self'; "
+             "base-uri 'none'; frame-ancestors 'none'")
+SESSION_TTL = dt.timedelta(minutes=5)      # the data-source session is read by a subprocess: at most this often
+RELOAD_S = 30                              # System reloads itself this often while a refresh or analysis runs
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+STATIC = {"board.js": "text/javascript; charset=utf-8",
+          "lightweight-charts.standalone.production.js": "text/javascript; charset=utf-8",
+          "LICENSE-lightweight-charts.txt": "text/plain; charset=utf-8"}
+BOARD_SCRIPTS = ("/static/lightweight-charts.standalone.production.js", "/static/board.js")
 
 
 @dataclass
@@ -52,13 +74,52 @@ def _page(status: int, text: str, extra: dict | None = None) -> Response:
     return Response(status, text.encode("utf-8"), {"Content-Type": "text/html; charset=utf-8", **SECURITY, **(extra or {})})
 
 
+def _json(status: int, obj) -> Response:
+    return Response(status, json.dumps(obj, ensure_ascii=False).encode("utf-8"), {"Content-Type": "application/json; charset=utf-8", **SECURITY})
+
+
+def _q(q: dict, key: str, default: str = "") -> str:
+    return (q.get(key) or [default])[0]
+
+
+def _ticker(q: dict) -> str:
+    t = _q(q, "t").strip().upper()[:12]
+    return t if t.isalnum() else ""
+
+
 class App:
-    def __init__(self, settings: Settings, now_fn=None, port: int = 8765, token: str | None = None):
+    def __init__(self, settings: Settings, now_fn=None, port: int = 8765, token: str | None = None, session_fn=None,
+                 key_fn=None):
         self.settings = settings
         self.now = now_fn or (lambda: dt.datetime.now(dt.timezone.utc))
         self.port = port
         self.token = token or secrets.token_urlsafe(24)
         self.sched_text = "Not checked in this session (press the button)."
+        self.session_fn = session_fn or session_status          # (settings, now) -> dict; a subprocess, so cached
+        self.key_fn = key_fn or key_status                      # (settings) -> dict | None; a subprocess, so cached
+        self._session: tuple[dt.datetime, dict, dict | None] | None = None
+
+    def _probe(self) -> tuple[dict, dict | None]:
+        """The data source's session (spec v2 F7.2) and the statement source's key countdown (spec v3 S11a), read at most
+        every SESSION_TTL; never fails the page."""
+        now = self._now()
+        if self._session is None or now - self._session[0] > SESSION_TTL:
+            try:
+                ses = self.session_fn(self.settings, now)
+            except Exception:                                    # noqa: BLE001 - shown as "cannot be read"
+                ses = {"source": self.settings.vnstock.source, "state": "UNKNOWN"}
+            try:
+                key = self.key_fn(self.settings)
+            except Exception:                                    # noqa: BLE001
+                key = {"source": self.settings.fundamentals.source, "state": "UNKNOWN"}
+            self._session = (now, ses, key)
+        return self._session[1], self._session[2]
+
+    def _source_session(self) -> dict:
+        return self._probe()[0]
+
+    def _source_key(self) -> dict | None:
+        return self._probe()[1]
 
     # ------------------------------------------------------------------------------------------ request handling
     def allowed_hosts(self) -> set[str]:
@@ -84,7 +145,17 @@ class App:
         msg = msg[:300] if msg else None
         if path in PAGES:
             body = getattr(self, "_p_" + {"/": "overview"}.get(path, path[1:]))(q)
-            return _page(200, v.layout(TITLES[path], path, body, msg=msg, level=lvl))
+            body, kw = body if isinstance(body, tuple) else (body, {})          # a page may ask for layout options
+            return _page(200, v.layout(TITLES[path], path, body, msg=msg, level=lvl, **kw))
+        if path == "/board":
+            return self._board(q, msg, lvl)
+        if path in ("/api/board", "/api/stock", "/api/bars"):
+            return getattr(self, "_api_" + path[5:])(q)
+        if path.startswith("/static/"):
+            name = path[8:]
+            if name not in STATIC:
+                return _page(404, "<h1>Not found</h1>")
+            return Response(200, (STATIC_DIR / name).read_bytes(), {**SECURITY, "Content-Type": STATIC[name]})
         if path == "/plan":
             key = (q.get("key") or [""])[0]
             app = self._app_ro()
@@ -108,7 +179,7 @@ class App:
         if not secrets.compare_digest(form.pop("_token", ""), self.token):
             return _page(403, "<h1>Missing or wrong form token</h1><p>Reload the page and try again.</p>")
         nxt = form.pop("_next", "/")
-        nxt = nxt if (nxt in PAGES or nxt.startswith("/plan?key=")) else "/"
+        nxt = nxt if (nxt in PAGES or nxt.startswith(("/plan?key=", "/board?")) or nxt == "/board") else "/"
         handler = getattr(self, "_a_" + name, None)
         if handler is None:
             return _page(404, "<h1>Unknown action</h1>")
@@ -155,6 +226,150 @@ class App:
         finally:
             sc.close()
 
+    # ------------------------------------------------------------------------------------------ board (S7)
+    def _snapshot_view(self, fn):
+        """fn(scanner connection, latest snapshot context) on the read-only scanner.sqlite; None when there is no snapshot."""
+        sc = self._scanner_ro()
+        if sc is None:
+            return None
+        try:
+            context = sn.latest_context(sc)
+            return fn(sc, context) if context else None
+        finally:
+            sc.close()
+
+    def _open_setup(self, ticker: str, session: str) -> dict | None:
+        return next((p for p in plan_store.active_setups(self.settings.scanner_db, self.settings.app_state_db, session)
+                     if p["ticker"] == ticker), None)
+
+    def _board(self, q, msg, lvl) -> Response:
+        t, g, s, d, x, i = _ticker(q), _q(q, "g"), _q(q, "s"), _q(q, "d"), _q(q, "x"), _q(q, "i")
+        s = s if s in bd.SORT_KEY else "t"
+        d = "desc" if d == "desc" else None
+        x = x if x in bd.EXCHANGES else None
+
+        def read(sc, context):
+            counts = sn.group_counts(sc, context)
+            group = g if g in bd.GROUP_NAMES else bd.default_group(counts)
+            sector = i if group == "sector" and i in {r["icb"] for r in context["market"].get("sectors", [])} else None
+            rows = (sn.sector_rows(sc, context, sector) if sector else [] if group == "sector"
+                    else sn.group_rows(sc, context, group))
+            return {"context": context, "counts": counts, "group": group, "sector": sector, "rows": bd.sort_rows(rows, s, d, x),
+                    "row": sn.stock_row(sc, t, context) if t else None, "results": pr.report(sc)}
+        ctx = self._snapshot_view(read) or {"context": None}
+        closed = closed_dates(self.settings.scanner_db)
+        expected = expected_session(self._now(), closed)
+        asof = ctx["context"]["asof"] if ctx["context"] else None
+        watch, plan = set(), None
+        app = self._app_ro()
+        if app is not None:
+            try:
+                watch = set(hc.watchlist_tickers(app))
+            finally:
+                app.close()
+        if t and ctx.get("row") and "setup" in ctx["row"]["groups"]:
+            plan = self._open_setup(t, expected.isoformat())
+        tab = _q(q, "tab")
+        fin = self._financials(t, ctx["row"]["metrics"]) if t and ctx.get("row") else None
+        ctx.update(ticker=t or None, tab=tab if tab in dict(bd.TABS) else bd.DEFAULT_TAB, sort=s, desc=d, exch=x, token=self.token, watch=watch, expected=expected.isoformat(),
+                   behind=len(sessions_between(dt.date.fromisoformat(asof), expected, closed)) if asof else None,
+                   plan_key=plan["plan_key"] if plan else None, max_plans=self.settings.sizing.max_candidates,
+                   sector_min_names=self.settings.analysis.sector_min_names, session=self._source_session(),
+                   session_warn_hours=self.settings.vnstock.session_warn_hours, key=self._source_key(),
+                   rebased=rebase_notices(self.settings), fin=fin, fin_source=self.settings.fundamentals.source)
+        page = v.layout("Bảng quyết định", "/board", bd.page(ctx), msg=msg, level=lvl, lang="vi", extra_css=bd.CSS,
+                        main_class="board", scripts=BOARD_SCRIPTS if ctx.get("row") else ())
+        return _page(200, page, {"Content-Security-Policy": BOARD_CSP})
+
+    def _financials(self, t: str, m: dict) -> dict | None:
+        """Statements of `t` from fundamentals.sqlite (read-only), with metrics at the latest close and comments F01-F04."""
+        s = self.settings
+        if not s.fundamentals_db.exists():
+            return None
+        conn = connect(s.fundamentals_db, readonly=True)
+        try:
+            fs = fu.load(conn, t)
+        finally:
+            conn.close()
+        if fs is None:
+            return None
+        rebased = None
+        if s.crawl_db.exists():
+            crawl = connect(s.crawl_db, readonly=True)
+            try:
+                rebased = sn.rebase_dates(crawl).get(t)
+            finally:
+                crawl.close()
+        mets = fu.metrics(fs, close_kvnd=m.get("close"), rebased_on=rebased)
+        period, got = fu.as_of(fs)
+        return {"fs": fs, "metrics": mets, "quarters": fu.quarters(fs), "notes": fu.comments(fs, mets, self._today()),
+                "period": period, "retrieved": got, "source": s.fundamentals.source or "fhsc"}
+
+    def _api_board(self, q) -> Response:
+        g = _q(q, "g", "all")
+        if g not in bd.GROUP_NAMES:
+            return _json(404, {"error": "unknown group"})
+        def read(sc, c):
+            out = {"context": {k: c[k] for k in ("session", "vintage", "asof", "state")} | {"scan": c["market"].get("scan")},
+                   "group": g, "counts": sn.group_counts(sc, c)}
+            return out | ({"sectors": c["market"].get("sectors", [])} if g == "sector" else {"rows": sn.group_rows(sc, c, g)})
+        out = self._snapshot_view(read)
+        return _json(200, out) if out else _json(404, {"error": "no snapshot; run `ai-scanner run`"})
+
+    def _api_stock(self, q) -> Response:
+        t = _ticker(q)
+        out = self._snapshot_view(lambda sc, c: {"context": {k: c[k] for k in ("session", "vintage", "asof", "state")},
+                                                 "row": sn.stock_row(sc, t, c)} if t else None)
+        return _json(200, out) if out and out["row"] else _json(404, {"error": "not in the latest snapshot"})
+
+    def _api_bars(self, q) -> Response:
+        t = _ticker(q)
+        try:
+            n = max(0, min(int(_q(q, "n", "0") or 0), 10_000))
+        except ValueError:
+            n = 0
+        if not t or not self.settings.crawl_db.exists():
+            return _json(404, {"error": "no price data"})
+        crawl = connect(self.settings.crawl_db, readonly=True)
+        try:
+            out = ch.payload(sn.bars_for(crawl, t), n or None, weekly_bars=_q(q, "w") == "1")
+        finally:
+            crawl.close()
+        out["symbol"] = t
+        out["lines"], out["fills"] = self._overlays(t)
+        return _json(200, out)
+
+    def _overlays(self, t: str) -> tuple[list[dict], list[dict]]:
+        """Horizontal lines (VND, exactly the stored values) and fill markers for the chart of `t`."""
+        lines = []
+        row = self._snapshot_view(lambda sc, c: sn.stock_row(sc, t, c))
+        if row and row["metrics"].get("ceiling_vnd"):
+            lines += [{"kind": "ceiling", "label": "Trần phiên tới", "price": row["metrics"]["ceiling_vnd"]},
+                      {"kind": "floor", "label": "Sàn phiên tới", "price": row["metrics"]["floor_vnd"]}]
+        plan = self._open_setup(t, expected_session(self._now(), closed_dates(self.settings.scanner_db)).isoformat())
+        if plan:
+            lines.append({"kind": "entry", "label": "Giá vào tối đa", "price": plan["entry_cap_vnd"]})
+            if plan.get("stop_vnd"):
+                lines.append({"kind": "stop", "label": "Cắt lỗ (kế hoạch mua)", "price": plan["stop_vnd"]})
+        fills = []
+        app = self._app_ro()
+        if app is not None:
+            try:
+                trades = [x for x in hc.load_trades(app) if x.ticker == t]
+                held = replay(trades).get(t)
+                hp = load_plans(app).get(t)
+            finally:
+                app.close()
+            fills = [{"d": x.trade_date.isoformat(), "side": x.side, "price": x.price_vnd, "qty": x.quantity} for x in trades]
+            if held and held.quantity:
+                if held.avg_cost_vnd is not None:
+                    lines.append({"kind": "cost", "label": "Giá vốn", "price": round(held.avg_cost_vnd, 2)})
+                if hp:
+                    lines.append({"kind": "stop", "label": "Cắt lỗ", "price": hp.stop_vnd})
+                    if hp.target_vnd:
+                        lines.append({"kind": "target", "label": "Mục tiêu", "price": hp.target_vnd})
+        return lines, fills
+
     # ------------------------------------------------------------------------------------------ pages
     def _p_overview(self, q) -> str:
         c = self._common()
@@ -174,7 +389,7 @@ class App:
                            "unread": len(list_inbox(self.settings))})
 
     def _p_holdings(self, q) -> str:
-        return v.holdings(self._common(), self.token)
+        return v.holdings(self._common() | {"rebased": rebase_notices(self.settings)}, self.token)
 
     def _p_plans(self, q) -> str:
         sc, app = self._scanner_ro(), self._app_ro()
@@ -206,7 +421,7 @@ class App:
                 import json
                 links = {r[0]: json.loads(r[1]) for r in app.execute("SELECT trade_id, deviations_json FROM trade_plan_link")}
                 notes = [{"session_date": r[0], "body": r[1]} for r in app.execute("SELECT session_date, body FROM journal_note ORDER BY note_id DESC LIMIT 100")]
-                watch = [r[0] for r in app.execute("SELECT ticker FROM watchlist ORDER BY ticker")]
+                watch = hc.watchlist_tickers(app)
             finally:
                 app.close()
         return v.journal({"today": self._today().isoformat(), "trades": trades, "voided": voided, "links": links, "notes": notes, "watch": watch}, self.token)
@@ -223,9 +438,11 @@ class App:
                  f"Data folder: {s.resolved_data_dir()}",
                  ("This computer's SQLite has the WAL-reset fix." if sqlite_wal_reset_safe() else
                   "This computer's SQLite predates the WAL-reset fix: do not run two copies of the tool at once.")]
-        return v.system({"freshness_text": render_freshness(fr) if fr else "No price database found.", "last_ingest": self._last_ingest(),
+        tasks = running_tasks(s, now)
+        body = v.system({"freshness_text": render_freshness(fr) if fr else "No price database found.", "last_ingest": self._last_ingest(),
                          "backup": bs, "backup_line": bk.footer_line(bs), "backup_dir": str(bk.backup_root(s)), "scheduler": self.sched_text,
-                         "settings_notes": notes}, self.token)
+                         "settings_notes": notes, "tasks": tasks, "session": self._source_session(), "key": self._source_key()}, self.token)
+        return body, ({"refresh_s": RELOAD_S} if tasks else {})
 
     # ------------------------------------------------------------------------------------------ actions (each returns a message)
     def _a_trade_add(self, f: dict) -> str:
@@ -310,6 +527,14 @@ class App:
         app = self._writer()
         try:
             return "Added to the watchlist." if hc.watchlist_add(app, ticker=f.get("ticker", ""), note=f.get("note"), now=self._now()) else "Already on the watchlist."
+        finally:
+            app.close()
+
+    def _a_rebase_ack(self, f: dict) -> str:
+        app = self._writer()
+        try:
+            new = hc.rebase_ack(app, ticker=f.get("ticker", ""), rebase_date=f.get("date", ""), now=self._now())
+            return "Marked as seen." if new else "Already marked as seen."
         finally:
             app.close()
 

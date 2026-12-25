@@ -1,8 +1,7 @@
 """When does a state change become an event? (R11 4.2, ADR-011.) Pure functions, no database."""
 from __future__ import annotations
 
-HOLD_ALARM = frozenset({"EXIT_REVIEW", "TAKE_PROFIT_REVIEW", "INVALIDATED"})
-NEW_SETUP_CAP = 3        # default; configurable (alerts.new_setup_cap)
+from ai_stock_scanner.holdings.ledger import ALARMS
 
 
 def classify(prev: str | None, new: str, context: str) -> tuple[bool, str]:
@@ -10,7 +9,7 @@ def classify(prev: str | None, new: str, context: str) -> tuple[bool, str]:
     if prev == new:
         return False, "INFO"
     if context == "holding":
-        if new in HOLD_ALARM:
+        if new in ALARMS:
             return True, "HIGH"                       # never suppressed: not by acknowledgement, not by zero sellable
         if new == "INSUFFICIENT_DATA":
             return True, "MEDIUM"                     # a real holding cannot be evaluated

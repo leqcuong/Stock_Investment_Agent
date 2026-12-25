@@ -549,7 +549,7 @@ class TestDigestWiring(PlanCase):
 
     def test_saved_setups_appear_in_the_digest_and_start_a_new_vintage(self):
         r0 = self.run_scan()
-        self.assertIn("None saved", r0.digest_text)
+        self.assertIn("No open setup", r0.digest_text)
         self.build()
         r1 = self.run_scan()
         self.assertEqual((r0.vintage, r1.vintage, r1.status), (0, 1, "completed"))             # a new plan is new input, not a replay

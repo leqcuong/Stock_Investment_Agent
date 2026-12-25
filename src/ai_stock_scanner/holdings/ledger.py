@@ -26,6 +26,11 @@ class Trade:
     tax_vnd: int | None = None
 
 
+# Holding states that need the owner's attention (set by holdings/monitor.py). Defined in this standard-library module so
+# the snapshot, the alerts and the sizing inputs share one list, also in the vnstock environment.
+ALARMS = ("INVALIDATED", "EXIT_REVIEW", "TAKE_PROFIT_REVIEW")
+
+
 @dataclass
 class Lot:
     ticker: str

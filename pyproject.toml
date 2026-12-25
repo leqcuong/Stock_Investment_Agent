@@ -19,3 +19,6 @@ ai-scanner = "ai_stock_scanner.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+"ai_stock_scanner.ui" = ["static/*"]     # the board's script and the vendored chart library (served locally only)

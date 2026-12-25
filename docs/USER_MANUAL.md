@@ -157,6 +157,8 @@ ais digest           # show the latest end-of-day digest again
 ais inbox            # unread alerts, HIGH first
 ais inbox ack all    # mark them read (nothing is deleted)
 ais inbox --all      # include ones you already read
+ais analyze FPT      # commentary and the 7-criteria checklist of one stock, from the latest run (Vietnamese)
+ais watch add FPT    # put a ticker on the watchlist (also: watch remove FPT, watch list)
 ```
 
 What to expect:
@@ -168,13 +170,23 @@ What to expect:
 - **`partial`** means prices are behind the last completed session. The digest says so, and nothing in it is current.
 - **`run --auto`** is what the scheduled task runs (section 5d): it tries to top up prices first (a blocked refresh does not stop the analysis), analyses, then makes a verified backup.
 - The digest has four parts: holdings needing review (never capped), conditional buy setups for the next session (an empty section says nothing about the market), changes since the last digest, and data quality (stale prices, blocked refresh, missing broker confirmation, and the **backup status**).
+- **Market snapshot.** Each `run` also computes, for every active ordinary stock on HOSE, HNX and UPCoM (plus anything you hold or have a plan for): trend (SMA20/50/200), RS20 percentile against VNINDEX (same rules as the baseline scan), ATR14, 20-session median turnover, RSI14 and MACD (descriptive only), next-session ceiling and floor, a set of coded comments and the checklist C1–C7. It is stored with the run, so `analyze` and the screens show exactly what the digest saw; nothing is recomputed on demand. "x/7" describes; it is not a score and nothing is sorted by it. When prices are behind, every comment ends with "(dữ liệu ngày …)".
+- **Watchlist.** Each `run` gives every watched ticker one state (EXPERIMENTAL rules): `ENTRY_SETUP` (close above SMA20 and RS20 percentile at or above 90), `WEAKENING` (it was a setup in the previous session, or the close just crossed below SMA20), `WAIT`, `INSUFFICIENT_DATA` (no price, stale prices or not ranked), or `HELD` (you own it: the holdings rules apply instead). A new `ENTRY_SETUP`, and `WEAKENING` after a setup, raise a MEDIUM alert; other changes appear in the digest's WATCHLIST section only. Watching is not owning: a watched name never shows a quantity to sell. Running twice in a session gives the same states and no new alert.
+- **Market scan.** Each `run` also ranks the market by the same baseline rule and, when the ranking can be trusted, builds the buy plans for you (section 5c). *Candidates* (Ứng viên) meet both C1 (close above SMA20) and C2 (RS20 percentile at or above 90); plans are made for at most 5 of them, best score first. *Near* (Gần đạt) names miss exactly one of the two and only just (EXPERIMENTAL: above SMA20 with a percentile within `near_pct_band` points of 90, or a top percentile with the close below SMA20); they are for looking at, never planned. No plan is made when the prices are behind the session, when fewer than `coverage_min` (80%) of the liquid names have a price for the session (`PARTIAL_RANKING`, with the exact counts), or when too few names can be ranked. `NO_CANDIDATES` is a valid result, not a market call. The digest's section 2 says which case applied. UPCoM names carry the note "ngoài phạm vi mô phỏng khớp lệnh": the fill rules were not checked for UPCoM. Running twice in a session never duplicates a plan.
+- **Plan results.** When a plan reaches its time exit (t+11), `run` stores once what it would have returned: bought at the entry session's open, sold at the exit session's open, after the placeholder costs, plus whether a close touched the stop. Skipped plans are measured too (`NOT_FILLED`: the open was above the cap), so you can judge the skip rule. `ENTRY_UNOBSERVED` (no bar on the entry day) and `CA_UNRESOLVED` (the price history was replaced by `refresh --rebase` on or after the signal day, so its prices no longer match the plan's) have no return. See them per week with `ai-scanner buy results` or in the board's last group, *Kết quả kế hoạch*. It is always a **small sample**: a few weeks of plans prove nothing about the rule.
+- **Financial statements (optional, weekly).** `ai-scanner fundamentals` reads the quarterly income statement, balance sheet and cash flow, plus the source's annual ratios, of the names that matter to you: held names first, then open buy setups, the watchlist, and the latest scan's *Ứng viên* and *Gần đạt* (at most `fundamentals.max_symbols`, 50, about 75 seconds each, so up to an hour). A name read within `fundamentals.refetch_days` (7) is skipped; `--force` reads it again, `--symbols FPT,VCB` reads just those, `--plan` only lists what would be read. It needs `fundamentals.source: fhsc` in your settings (or `AIS_FUNDAMENTALS__SOURCE=fhsc`) and your FHSC Open API key stored with `vnstock keys set fhsc` **in your own terminal** (the tool never sees the key). Every value is kept with the date it was first seen, so a restated quarter keeps both numbers. If the key has expired the run stops (`blocked`), the numbers already stored stay, with the date they were read. A statement read never holds up the daily refresh or `run`. The numbers are shown in the Board's *Tài chính* tab and by `analyze`; they describe the company and are never used to rank, plan or alert.
+- **Key expiry.** FHSC keys last 30 days. When `fundamentals.source` is set, System shows how many days are left; from `fundamentals.key_warn_days` (5) days before, the Board and the digest remind you to create a new key on the FHSC site and store it with `vnstock keys set fhsc`.
+- **Adjusted history of a name you hold.** When `refresh --rebase` replaced the price history of a name you hold, on or after the day of your oldest open lot (a dividend, bonus shares or a split), the Board, Holdings and the digest say so: the chart and the mark are now adjusted, **your recorded cost is not**, so P&L and the distance to your stop mix the two. Check the corporate action, update your stop if needed, then press **Đã xem / Seen**. The warning comes back if the history is replaced again.
+- **Market context** in the digest (STRONGER / WEAKER / MIXED: VNINDEX against its SMA50, and the share of eligible names above their SMA20) is observational and EXPERIMENTAL. It never blocks a buy plan. Thresholds are under `analysis:` in the settings file.
 - **A normal `run` also makes a verified backup** (skipped if one was made in the last hour; `--no-backup` turns it off).
 
 ## 5c. Buying: plans, size limits and recording the fill
 
 A **buy plan** is a *conditional setup for you to review*. It is not an order and not advice. It comes from the baseline ranking (the RS20 scan: 20-day return against VNINDEX, percentile at least 90, close above its 20-day average; at most 5 names, best score first). The ranking is an observation from a frozen rule; no research has shown that it predicts returns after costs. Every plan lists reasons *not* to act.
 
-**Step 1: get a fresh scan file.** The ranking runs in the vnstock environment (`scripts\scan\rs20_scan.py`) and writes `data\scans\rs20_sma20_YYYY-MM-DD.csv`. The date in the file name is the signal session. This tool only reads that file; it does not run the scan for you yet.
+**Usually nothing to do:** the daily `ai-scanner run` ranks the market and saves the plans when the data is current (section 5b, Market scan). The two steps below are the manual route, still available.
+
+**Step 1: get a fresh scan file.** The ranking runs in the vnstock environment (`scripts\scan\rs20_scan.py`) and writes `data\scans\rs20_sma20_YYYY-MM-DD.csv`. The date in the file name is the signal session.
 
 **Step 2: build the plans.**
 
@@ -229,26 +241,37 @@ Know the limits:
 - Whether the "resume from sleep" trigger fires on your laptop's Modern Standby is **not tested yet**. Logon plus the LATE label are the fallback.
 - While the data source is blocked (section 8), scheduled runs will analyse stale prices and say so in the digest. Scheduling does not fix that.
 
+**Optional second task: financial statements every Saturday at 09:00** (a missed Saturday runs when the computer is next on):
+
+```powershell
+ai-scanner schedule xml --task fundamentals --out fundamentals.xml
+schtasks /Create /TN "AI Stock Scanner weekly statements" /XML fundamentals.xml
+ai-scanner schedule status --task fundamentals
+```
+
 ## 5e. The screens (browser)
 
 ```powershell
 ai-scanner ui --open          # then keep the terminal window open; Ctrl+C stops it
 ```
 
-It opens `http://127.0.0.1:8765/`. The address works **only on this computer**: it is not reachable from your network, and the page loads nothing from the internet. Anything you can do here you can also do with the commands; the screens use the same checks, so a trade the command line would refuse is refused here too (the reason is shown at the top of the page).
+It opens `http://127.0.0.1:8765/board`. The address works **only on this computer**: it is not reachable from your network, and the page loads nothing from the internet (the chart library ships with the tool; see `docs/THIRD_PARTY.md`). Anything you can do here you can also do with the commands; the screens use the same checks, so a trade the command line would refuse is refused here too (the reason is shown at the top of the page).
 
 | Screen | What it is for |
 |---|---|
+| **Board** (Bảng quyết định, Vietnamese) | Groups on the left (positions needing review always first, then held, buy setups, the market scan: Ứng viên, Gần đạt and Theo ngành, the watchlist, data needing attention, every stock), the group's list on the right (price, day change, RS20 percentile, distance to SMA20, ATR14, 20-day median turnover, checklist x/7, short comment), and the selected stock below: chart (candles, SMA20/50/200, volume, dashed lines for the plan's entry cap and stop, your cost and stop, next session's ceiling and floor, buy/sell markers, RSI14 and MACD panes on request), comments by block (risk first) and the checklist C1–C7. Everything comes from the latest `run`; the page computes nothing. The address keeps the group and stock (`/board?g=holding&t=FPT`), so a bookmark reopens the same view. Columns sort by clicking their header; x/7 and the comment cannot be sorted on purpose. *Theo ngành* lists the ICB level-2 sectors of the ranked names (count, median RS20; "không đủ mã" below 5 names; the counts add up to the ranked total); click one for its stocks. **Layout (dark theme):** index cards with a 30-session line and the day's advancers / unchanged / decliners on top; groups on the left; the list and the selected stock in the middle (price, reference, next session's ceiling and floor, open/high/low, volume, value, 52-week range; chart with Ngày/Tuần (daily or weekly bars), SMA20/50/200 on/off and a price legend under the cursor; tabs *Nhận xét & 7 tiêu chí*, *Tổng quan* and *Tài chính*, kept in the address as `&tab=ov` or `&tab=fin`); on the right the day's biggest gainers, decliners and traded value **among liquid names only** (20-day median turnover of 10 bn VND or more) and the sectors' median RS20 as bars. On a narrow window the right column moves below. *Tài chính* shows the latest quarter and the day it was read, revenue and parent profit for 8 quarters, and metrics M01–M21: a value or "—" with the reason it is missing (never 0); P/E and P/B only at the latest price |
 | **Overview** | Start here. Red banner if prices are stale; the backup line; **holdings needing review first**; open buy setups; unread alerts; the latest digest |
 | **Holdings** | Every open position (state, cost, mark, stop distance, sellable quantity), a details panel per position, and forms to record a trade, save a stop, and enter your broker's figures |
 | **Buy plans** | Saved plans and their status. Open one to read the reasons not to act, **record your fill**, or record that you skipped (gap up) or cancelled |
 | **Inbox** | Alerts, HIGH first. Acknowledge hides an item; it never deletes it |
 | **Journal** | Add a note about why you acted; all trades (void a mistake with a reason, the record stays); the watchlist |
-| **System** | Data freshness, backup status with **Back up now** and **Run restore drill**, scheduler check, and which settings are in effect |
+| **System** | **Running now** (a refresh in progress, or a financial-statement read: names read of those planned: symbols fetched of those planned, failures, histories replaced or refused, time left at the current pace; the page reloads every 30 seconds while something runs), data freshness, the data source's session and the statement source's key expiry, backup status with **Back up now** and **Run restore drill**, scheduler check, and which settings are in effect |
 
 Good to know:
 
-- The screens show what is on disk. They do **not** refresh prices; while the data source is blocked the Overview says so.
+- The screens show what is on disk. They do **not** refresh prices; while the data source is blocked the Overview says so. When the prices are behind, the Board shows a red banner and every comment carries the data date.
+- The Board's top bar shows when the data source's session ends (TCBS opens one a day with the Smart OTP). Under `vnstock.session_warn_hours` (2 hours) it warns; once expired a red banner says so. Open a new session in your own terminal with `vnstock auth tcbs`: the OTP is never typed into this tool. The tool reads only whether the session is valid and when it ends, never the key; it checks at most every 5 minutes.
+- The Board is the only screen with a script (it draws the chart). If the chart stays empty, the rest of the page still works.
 - **Restoring from a backup is not on the screen** on purpose (it replaces your records); use `ai-scanner backup restore --apply`.
 - Only one person on one computer is assumed: there is no login. Do not expose the port with a tunnel or port forwarding.
 - If the page says "Missing or wrong form token", the tool was restarted: reload the page and submit again.
@@ -350,6 +373,11 @@ sizing:                      # limits and costs (defaults shown; fee and tax are
   tax_rate: 0.001
   min_percentile: 90
   max_candidates: 5
+fundamentals:                # optional: quarterly financial statements (section 5b)
+  source: fhsc               # your key: `vnstock keys set fhsc` in your own terminal, never here
+  max_symbols: 50
+  refetch_days: 7
+  key_warn_days: 5
 backup:
   dir: E:\Backups\ai-scanner     # another drive or a synced folder (default: data\backups, same drive)
   keep: 14
@@ -364,9 +392,10 @@ backup:
 |---|---|
 | `app_state.sqlite` | **Your records**: trades, plans, outcomes, broker snapshots, watchlist |
 | `scanner.sqlite` | Run history, calendar, buy plans, alert events and delivery log, state history |
+| `fundamentals.sqlite` | Financial statements, each value with the date it was first seen (written only by `scripts\fundamentals\fetch.py`) |
 | `market_daily.sqlite` | Downloaded prices (2.5 million rows; can be re-downloaded, so it is **not** backed up) |
 
-**Backups protect the first two files.** Every normal `run` makes a verified copy (and you can run one yourself):
+**Backups protect the first three files** (statements are included because a restated quarter cannot be read again as it was). Every normal `run` makes a verified copy (and you can run one yourself):
 
 ```powershell
 ai-scanner backup now        # copy, check integrity, record hashes and row counts
@@ -388,7 +417,8 @@ Nothing is sent anywhere: no account, no cloud, no broker login. Do not paste an
 ## 12. Known limits
 
 - **SQLite build** on this machine predates a fix for a rare database-corruption bug. The design (one writer per file) lowers the risk; do not run two copies of the tool writing at once.
-- **Corporate actions** on holdings are not applied automatically.
+- **Corporate actions** on holdings are not applied automatically; the Board, Holdings and the digest warn when the price history of a held name was replaced after you bought it.
+- **Financial statements** come from FHSC through vnstock for the key holder's own use; they are not redistributed (`docs/THIRD_PARTY.md`). Free cash flow, EV/EBITDA and interest cover cannot be computed (the lines are not published separately); bank, insurer and securities-firm statements use their own templates, so gross, operating and net margins and the current ratio are not shown for them. EPS is the source's, not restated for bonus shares; when the derived share count moves more than 2% in four quarters the tool recomputes it and says so.
 - **Prices are adjusted-only** and unverified against raw prices.
 - **Recorded trades use only the fee and tax you enter.** The *size limit* uses placeholder rates (0.15% each way, 0.1% sale tax) that you should replace with your broker's tariff; the sale-tax rate is unverified.
 - **The baseline scan is not run by this tool yet**: you run it in the vnstock environment and the tool reads the CSV.
@@ -405,10 +435,13 @@ Nothing is sent anywhere: no account, no cloud, no broker login. Do not paste an
 |---|---|
 | `run [--auto] [--quiet] [--no-backup]` | Record state changes as alerts, write the digest, deliver to the inbox, back up (`--auto` also tries a price refresh first) |
 | `digest [--session D]` | Show the latest (or a given session's) digest |
+| `watch add T [--note ..]` / `watch remove T` / `watch list` | The watchlist the daily run evaluates; `list` shows each ticker's latest state |
+| `analyze TICKER` | Commentary and checklist C1–C7 of one stock from the latest run's snapshot, then its TÀI CHÍNH section (read-only) |
 | `inbox [--all]` / `inbox ack all` / `inbox ack EVENT_ID` | Unread alerts / mark read |
 | `holdings` | Status of every open position (read-only) |
-| `buy scan [--file F] [--preview]` | Build buy plans from the baseline scan CSV (saved only if the data is current) |
+| `buy scan [--file F] [--preview]` | Build buy plans from the baseline scan CSV (saved only if the data is current); `run` does this from its own ranking |
 | `buy list [--all]` / `buy show ID` | Open plans / one plan with its reasons |
+| `buy results` | What each plan returned by its time exit, per week (small sample, not evidence) |
 | `buy cancel ID` / `buy skip ID [--gap-up]` | Record that you did not buy |
 | `trade add ... --plan ID` | Record a fill against a plan; saves its stop and time exit |
 | `trade add --ticker T --side buy\|sell --date D --qty N --price P [--fee F] [--tax X] [--note ..]` | Record a fill |
@@ -417,11 +450,12 @@ Nothing is sent anywhere: no account, no cloud, no broker login. Do not paste an
 | `broker --ticker T --as-of D --qty N --sellable M` | Record the broker's figures |
 | `backup now [--force]` / `status` / `verify` / `drill` | Verified copy of your records; check it; prove it restores |
 | `backup restore [--apply]` | Preview, or really replace the live databases from the newest backup |
-| `schedule xml [--out FILE]` / `schedule status` | Print the Task Scheduler task for you to register / see if it is registered |
+| `schedule xml [--task fundamentals] [--out FILE]` / `schedule status [--task fundamentals]` | Print the Task Scheduler task for you to register / see if it is registered |
 | `ui [--port N] [--open]` | Open the screens on this computer only |
 | `freshness` | Price currency report |
 | `calendar-sync` | Rebuild the exchange calendar |
-| `refresh [--symbols A,B] [--all]` | Download newer prices (blocked today) |
+| `fundamentals [--symbols A,B] [--force] [--plan]` | Read quarterly financial statements of the names of interest through the vnstock environment (needs `fundamentals.source` and your key) |
+| `refresh [--symbols A,B] [--all] [--rebase]` | Download newer prices through the vnstock environment (`--rebase`: accept a re-adjusted history; the old rows are archived) |
 | `demo` | Synthetic demonstration |
 | `check-sqlite` | SQLite safety check |
 | `init-db [--data-mode real]` | Create or upgrade the databases (done automatically when needed) |

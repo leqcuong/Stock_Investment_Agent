@@ -5,8 +5,6 @@ going through the single-writer commands. Synthetic data only.
 Run with:  & ".venv\\Scripts\\python.exe" -B -m unittest tests.test_ui -v
 """
 import http.client
-import json
-import re
 import sys
 import threading
 import unittest
@@ -22,7 +20,6 @@ from test_plans import PlanCase, at  # noqa: E402
 from ai_stock_scanner import cli, scheduling  # noqa: E402
 from ai_stock_scanner.alerts import run as rn  # noqa: E402
 from ai_stock_scanner.holdings import commands as hc  # noqa: E402
-from ai_stock_scanner.plans.build import build_plans  # noqa: E402
 from ai_stock_scanner.storage.db import connect  # noqa: E402
 from ai_stock_scanner.backup import service as bk  # noqa: E402
 from ai_stock_scanner.ui import app as ui  # noqa: E402

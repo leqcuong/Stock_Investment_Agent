@@ -243,8 +243,29 @@ def watchlist_add(conn: sqlite3.Connection, *, ticker, note=None, now=None) -> b
                              (t, (note or "").strip() or None, utc_z(now or dt.datetime.now(dt.timezone.utc)))).rowcount)
 
 
+def watchlist_tickers(conn: sqlite3.Connection) -> list[str]:
+    return [r[0] for r in conn.execute("SELECT ticker FROM watchlist ORDER BY ticker")]
+
+
 def watchlist_remove(conn: sqlite3.Connection, *, ticker) -> bool:
     return bool(conn.execute("DELETE FROM watchlist WHERE ticker=?", (_ticker(ticker),)).rowcount)
+
+
+def rebase_ack(conn: sqlite3.Connection, *, ticker, rebase_date, now=None) -> bool:
+    """The owner has seen that `ticker`'s price history was replaced on `rebase_date`. False if already recorded."""
+    try:
+        d = dt.date.fromisoformat(str(rebase_date)).isoformat()
+    except ValueError:
+        raise CommandError(f"rebase date {rebase_date!r} is not YYYY-MM-DD") from None
+    return bool(conn.execute("INSERT OR IGNORE INTO rebase_ack(ticker, rebase_date, acked_at) VALUES(?,?,?)",
+                             (_ticker(ticker), d, utc_z(now or dt.datetime.now(dt.timezone.utc)))).rowcount)
+
+
+def rebase_acks(conn: sqlite3.Connection) -> set[tuple[str, str]]:
+    try:
+        return set(conn.execute("SELECT ticker, rebase_date FROM rebase_ack"))
+    except sqlite3.OperationalError:              # an app_state.sqlite opened read-only before migration 4
+        return set()
 
 
 @dataclass

@@ -9,7 +9,9 @@ Policy (ADR-005, ADR-004):
   * The command is idempotent: a second default-scope call for a completed session does nothing. An explicit wider
     request (--all, --symbols, --rebase) still runs and is recorded as the next data vintage of that session.
   * Scope is indices plus named symbols. A full-universe top-up is about 4 hours at the 10 s crawl spacing and needs
-    an explicit flag.
+    an explicit flag. The number of symbols planned is noted on the running row, for the progress shown on System.
+  * The data-source session (TCBS opens one a day with an OTP) is read with `session_status`: the source's auth kind,
+    whether the session is valid and its seconds left. The probe prints those three fields only; no key is read.
 """
 from __future__ import annotations
 
@@ -19,13 +21,13 @@ import os
 import re
 import subprocess
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Callable
 
 from ai_stock_scanner import __version__
 from ai_stock_scanner.config import ROOT, Settings
+from ai_stock_scanner.holdings.commands import watchlist_tickers
 from ai_stock_scanner.ingest.calendar_sync import sync_calendar
-from ai_stock_scanner.ingest.sessions import INDEX_SYMBOLS, closed_dates, expected_session, freshness_report
+from ai_stock_scanner.ingest.sessions import INDEX_SYMBOLS, VN_TZ, closed_dates, expected_session, freshness_report
 from ai_stock_scanner.storage.db import connect, init_database, utc_z
 from ai_stock_scanner.storage.schema import SCANNER_MIGRATIONS
 
@@ -34,6 +36,12 @@ CRAWL_DELAY_S = 10
 STALE_LEASE = dt.timedelta(hours=12)
 ERROR_CODE = re.compile(r"\(([A-Z][A-Z0-9_]{3,})\)")
 PROBE = "import struct,sys,vnstock;print(struct.calcsize('P')*8)"
+SESSION_PROBE = ("import json,sys;from vnstock import _oapi;r=[x for x in _oapi.status() if x.get('source')==sys.argv[1]];"
+                 "print(json.dumps({k:(r[0].get(k) if r else None) for k in ('auth','session','expires_in_s')}))")
+KEY_PROBE = ("import json,sys;from vnstock import _oapi;r=_oapi.key_rotation(sys.argv[1]) or {};"
+             "print(json.dumps({k:r.get(k) for k in ('days_left','due_on')}))")
+SESSION_KINDS = ("otp_token", "password_token")    # sources whose session the user opens (vnstock auth <source>)
+SESSION_VALID = "còn hạn"                           # vnstock's own word for a valid session
 
 
 @dataclass(frozen=True)
@@ -76,6 +84,61 @@ def vnstock_health(settings: Settings) -> Health:
     return Health(False, m.group(1) if m else "VNSTOCK_STATUS_FAILED")
 
 
+def session_status(settings: Settings, now: dt.datetime) -> dict:
+    """{source, state, expires_at, hours_left}. state: OK | SOON (under `vnstock.session_warn_hours`) | EXPIRED |
+    NONE (no source chosen, or the source needs no session) | UNKNOWN (cannot be read; nothing else depends on it)."""
+    src = settings.vnstock.source
+    if not src:
+        return {"source": None, "state": "NONE"}
+    try:
+        p = _run([str(settings.vnstock.resolved_python()), "-I", "-X", "utf8", "-c", SESSION_PROBE, str(src)], 60)
+        r = json.loads(p.stdout.strip().splitlines()[-1])
+    except (subprocess.TimeoutExpired, OSError, ValueError, IndexError):
+        return {"source": src, "state": "UNKNOWN"}
+    if r.get("auth") not in SESSION_KINDS:
+        return {"source": src, "state": "NONE"}
+    if r.get("session") != SESSION_VALID or not r.get("expires_in_s"):
+        return {"source": src, "state": "EXPIRED"}
+    left = int(r["expires_in_s"])
+    return {"source": src, "state": "SOON" if left < settings.vnstock.session_warn_hours * 3600 else "OK",
+            "expires_at": (now + dt.timedelta(seconds=left)).astimezone(VN_TZ).isoformat(timespec="minutes"),
+            "hours_left": round(left / 3600, 1)}
+
+
+def key_status(settings: Settings) -> dict | None:
+    """Countdown to the day the financial-statement source retires its Open API key (spec v3 S11a):
+    {source, state OK|SOON|DUE|UNKNOWN, days_left, due_on}; None when no such source is set or its key does not expire.
+    Only the date fields are read; the key itself never leaves the vnstock environment."""
+    src = settings.fundamentals.source
+    if not src:
+        return None
+    try:
+        p = _run([str(settings.vnstock.resolved_python()), "-I", "-X", "utf8", "-c", KEY_PROBE, src], 60)
+        r = json.loads(p.stdout.strip().splitlines()[-1])
+    except (subprocess.TimeoutExpired, OSError, ValueError, IndexError):
+        return {"source": src, "state": "UNKNOWN"}
+    if not isinstance(r.get("days_left"), int):
+        return None
+    left = r["days_left"]
+    return {"source": src, "state": "DUE" if left <= 0 else "SOON" if left <= settings.fundamentals.key_warn_days else "OK",
+            "days_left": left, "due_on": r.get("due_on")}
+
+
+def _planned(settings: Settings, scope: list[str] | None) -> int | None:
+    """Symbols a refresh will fetch: the scope, or every live tier (0-3) of the crawl cache for --all."""
+    if scope is not None:
+        return len(scope)
+    if not settings.crawl_db.exists():
+        return None
+    conn = connect(settings.crawl_db, readonly=True)
+    try:
+        return conn.execute("SELECT COUNT(*) FROM symbols WHERE tier IN (0,1,2,3)").fetchone()[0]
+    except Exception:
+        return None
+    finally:
+        conn.close()
+
+
 def crawl_daily(settings: Settings, symbols: list[str] | None, rebase: bool = False) -> int:
     """Run the backfill daily phase in the vnstock environment. `symbols=None` means every live tier (long).
     `rebase` lets the crawler replace (after archiving) the history of symbols the basis check refuses."""
@@ -91,7 +154,7 @@ def watchlist_symbols(settings: Settings) -> list[str]:
         return []
     conn = connect(settings.app_state_db, readonly=True)
     try:
-        return [r[0] for r in conn.execute("SELECT ticker FROM watchlist ORDER BY ticker")]
+        return watchlist_tickers(conn)
     except Exception:
         return []
     finally:
@@ -157,6 +220,8 @@ def _execute(settings, now, symbols, full, health, crawl, closed, finish, scanne
                       f"blocked: {h.code}. Needs your action; last good data is kept and nothing is marked fresh.")
 
     scope = None if full else sorted(set(INDEX_SYMBOLS) | set(symbols or []) | set(watchlist_symbols(settings)))
+    scanner.execute("UPDATE analysis_run SET coverage_json=? WHERE kind='ingest' AND status='running'",
+                    (json.dumps({"planned": _planned(settings, scope)}),))
     rc = crawl(settings, scope, rebase=True) if rebase else crawl(settings, scope)
     if settings.crawl_db.exists():
         sync_calendar(settings.crawl_db, scanner, now)

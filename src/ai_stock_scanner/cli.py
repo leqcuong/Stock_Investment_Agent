@@ -18,9 +18,11 @@ from ai_stock_scanner.holdings import commands as hc
 from ai_stock_scanner.holdings.ledger import replay
 from ai_stock_scanner.holdings.monitor import monitor_holdings
 from ai_stock_scanner.holdings.report import render_report
+from ai_stock_scanner.ingest import fundamentals
 from ai_stock_scanner.ingest.calendar_sync import sync_calendar
 from ai_stock_scanner.ingest.refresh import CRAWL_DELAY_S, refresh
 from ai_stock_scanner.ingest.sessions import VN_TZ, closed_dates, freshness_report, render_freshness
+from ai_stock_scanner.plans import results as plan_results
 from ai_stock_scanner.plans import store as plan_store
 from ai_stock_scanner.plans.build import build_plans
 from ai_stock_scanner.plans.entry import ScanFileError
@@ -85,6 +87,21 @@ def cmd_refresh(args) -> int:
         from ai_stock_scanner.ingest.sessions import Freshness
         print(render_freshness(Freshness(**r.freshness)))
     return 0 if r.status in ("completed", "already_completed") else 1
+
+
+def cmd_fundamentals(args) -> int:
+    settings = load_settings(args.config)
+    now = _now()
+    symbols = [s.strip().upper() for s in args.symbols.split(",") if s.strip()] or None
+    if args.plan:
+        todo, skipped = fundamentals.plan(settings, now, symbols, args.force)
+        print(f"would read {len(todo)} name(s), about {len(todo) * fundamentals.SECONDS_PER_SYMBOL // 60} min"
+              + (f"; {skipped} skipped (read within {settings.fundamentals.refetch_days} days)" if skipped else "")
+              + (": " + ", ".join(todo) if todo else ""))
+        return 0
+    r = fundamentals.run_fundamentals(settings, now=now, symbols=symbols, force=args.force)
+    print(f"fundamentals: {r.status} - {r.message}")
+    return 0 if r.status in ("completed", "nothing_due") else 1
 
 
 def _app_db(settings):
@@ -187,7 +204,7 @@ def cmd_ui(args) -> int:
     except OSError as exc:
         raise hc.CommandError(f"cannot listen on 127.0.0.1:{args.port} ({exc.strerror or type(exc).__name__}); is it already running? "
                               "Use --port for another port") from exc
-    url = f"http://127.0.0.1:{app.port}/"
+    url = f"http://127.0.0.1:{app.port}/board"
     print(f"Screens at {url}  (this computer only; Ctrl+C to stop)")
     if args.open:
         import webbrowser
@@ -202,19 +219,22 @@ def cmd_ui(args) -> int:
 
 
 def cmd_schedule(args) -> int:
+    weekly = args.task == "fundamentals"
+    name = scheduling.FUNDAMENTALS_TASK if weekly else scheduling.TASK_NAME
     if args.action == "status":
-        ok, detail = scheduling.task_status()
-        print(f"Task '{scheduling.TASK_NAME}': {detail}")
+        ok, detail = scheduling.task_status(name=name)
+        print(f"Task '{name}': {detail}")
         return 0 if ok else 1
     exe = Path(sys.executable).with_name("ai-scanner.exe")
     if not exe.exists():
         raise hc.CommandError("ai-scanner.exe was not found next to this Python; install the package first (`pip install -e .`)")
-    xml = scheduling.task_xml(exe, ROOT, config=args.config.resolve() if args.config else None)
+    make = scheduling.fundamentals_task_xml if weekly else scheduling.task_xml
+    xml = make(exe, ROOT, config=args.config.resolve() if args.config else None)
     warn = scheduling.clock_warning()
     if args.out:
         scheduling.write_task_file(xml, args.out)
         print(f"wrote {args.out}")
-        print(f'Register it yourself, in a normal (not administrator) terminal:\n  schtasks /Create /TN "{scheduling.TASK_NAME}" /XML "{args.out}"')
+        print(f'Register it yourself, in a normal (not administrator) terminal:\n  schtasks /Create /TN "{name}" /XML "{args.out}"')
     else:
         print(xml)
     if warn:
@@ -237,6 +257,96 @@ def cmd_digest(args) -> int:
         print("No digest yet. Run `ai-scanner run` first.")
         return 1
     print(d["text"])
+    return 0
+
+
+def cmd_analyze(args) -> int:
+    """The stored snapshot row of one stock (written by `run`); nothing is recomputed, so it matches the digest."""
+    from ai_stock_scanner.analysis.commentary import render_text
+    from ai_stock_scanner.analysis.snapshot import latest_context, stock_row
+    settings = load_settings(args.config)
+    ctx = row = None
+    if settings.scanner_db.exists():
+        c = connect(settings.scanner_db, readonly=True)
+        try:
+            ctx = latest_context(c)
+            row = stock_row(c, args.ticker, ctx) if ctx else None
+        finally:
+            c.close()
+    if not ctx:
+        print("No snapshot yet. Run `ai-scanner run` first.")
+        return 1
+    if not row:
+        print(f"{args.ticker.upper()} is not in the snapshot of session {ctx['session']}: only active ordinary stocks on "
+              "HOSE, HNX and UPCoM, held tickers and tickers with an open buy plan are analysed.")
+        return 1
+    print(render_text(row, ctx.get("market")))
+    print()
+    print(_financial_text(settings, args.ticker.upper(), row["metrics"]))
+    return 0
+
+
+def _financial_text(settings, ticker: str, m: dict) -> str:
+    """The TÀI CHÍNH section of `analyze` (spec v3 S11c), from fundamentals.sqlite at the snapshot's close."""
+    from ai_stock_scanner.analysis import fundamentals as fu
+    from ai_stock_scanner.analysis.snapshot import rebase_dates
+    fs = rebased = None
+    if settings.fundamentals_db.exists():
+        c = connect(settings.fundamentals_db, readonly=True)
+        try:
+            fs = fu.load(c, ticker)
+        finally:
+            c.close()
+    if fs is None:
+        return fu.render_text(None, None, [])
+    if settings.crawl_db.exists():
+        c = connect(settings.crawl_db, readonly=True)
+        try:
+            rebased = rebase_dates(c).get(ticker)
+        finally:
+            c.close()
+    mets = fu.metrics(fs, close_kvnd=m.get("close"), rebased_on=rebased)
+    return fu.render_text(fs, mets, fu.comments(fs, mets, dt.datetime.now(VN_TZ).date()))
+
+
+def cmd_watch(args) -> int:
+    """The watchlist: tickers the daily run evaluates (S8). Watching is not owning: no quantity is ever attached."""
+    settings = load_settings(args.config)
+    if args.action in ("add", "remove"):
+        if not args.ticker:
+            raise hc.CommandError(f"watch {args.action} needs a ticker")
+        known = _symbols(settings)
+        t = args.ticker.strip().upper()
+        if args.action == "add" and known is not None and t not in known and not args.allow_unknown:
+            raise hc.CommandError(f"{t} is not in the symbol list; check the spelling or add --allow-unknown")
+        app = _app_db(settings)
+        try:
+            done = (hc.watchlist_add(app, ticker=t, note=args.note, now=_now()) if args.action == "add"
+                    else hc.watchlist_remove(app, ticker=t))
+        finally:
+            app.close()
+        print(f"{t}: " + ({"add": "added", "remove": "removed"}[args.action] if done else
+                          {"add": "already on the watchlist", "remove": "not on the watchlist"}[args.action]))
+        return 0
+    app = _app_db(settings)
+    try:
+        tickers = hc.watchlist_tickers(app)
+    finally:
+        app.close()
+    states = {}
+    if settings.scanner_db.exists():
+        sc = connect(settings.scanner_db, readonly=True)
+        try:
+            states = {r[0]: (r[1], r[2]) for r in sc.execute("SELECT ticker, state, session_date FROM watchlist_state_latest")}
+        except sqlite3.DatabaseError:
+            states = {}
+        finally:
+            sc.close()
+    if not tickers:
+        print("The watchlist is empty. Add a ticker with `ai-scanner watch add TICKER`.")
+    for t in tickers:
+        st = states.get(t)
+        print(f"{t:<6} " + (f"{st[0]:<18} (session {st[1]})" if st else "not evaluated yet (run `ai-scanner run`)"))
     return 0
 
 
@@ -328,6 +438,16 @@ def cmd_buy(args) -> int:
         print(f"scan file: {path.name}")
         print(render_build(res))
         return 0
+    if args.action == "results":
+        if not settings.scanner_db.exists():
+            print("No buy plans saved.")
+            return 0
+        sc = connect(settings.scanner_db, readonly=True)
+        try:
+            print(plan_results.render_report(plan_results.report(sc)))
+        finally:
+            sc.close()
+        return 0
     app = _app_db(settings)
     try:
         if args.action == "show":
@@ -405,6 +525,13 @@ def build_parser() -> argparse.ArgumentParser:
                    help="replace the history of symbols whose new bars disagree with the stored ones (a re-adjustment "
                         "after a dividend or split); the old rows are archived, a different price unit is still refused")
     r.set_defaults(func=cmd_refresh)
+    fu = sub.add_parser("fundamentals", help="read quarterly financial statements of the names of interest (held, setups, "
+                        "watchlist, candidates) through the vnstock environment; about 75 s per name")
+    fu.add_argument("--config", type=Path, default=None)
+    fu.add_argument("--symbols", default="", help="comma-separated names instead of the names of interest")
+    fu.add_argument("--force", action="store_true", help="also read names fetched within fundamentals.refetch_days")
+    fu.add_argument("--plan", action="store_true", help="only print which names would be read")
+    fu.set_defaults(func=cmd_fundamentals)
     ru = sub.add_parser("run", help="analyse holdings, record alert events, write the digest, deliver to the inbox")
     ru.add_argument("--config", type=Path, default=None)
     ru.add_argument("--auto", action="store_true", help="scheduler mode: marks the run scheduled or catch-up")
@@ -415,6 +542,17 @@ def build_parser() -> argparse.ArgumentParser:
     dg_.add_argument("--config", type=Path, default=None)
     dg_.add_argument("--session", default=None, help="a specific session date YYYY-MM-DD")
     dg_.set_defaults(func=cmd_digest)
+    an = sub.add_parser("analyze", help="commentary and the 7-criteria checklist of one stock, from the latest snapshot (read-only)")
+    an.add_argument("ticker")
+    an.add_argument("--config", type=Path, default=None)
+    an.set_defaults(func=cmd_analyze)
+    w = sub.add_parser("watch", help="the watchlist the daily run evaluates: add | remove | list (watching is not owning)")
+    w.add_argument("action", choices=("add", "remove", "list"))
+    w.add_argument("ticker", nargs="?", default=None)
+    w.add_argument("--note", default=None)
+    w.add_argument("--allow-unknown", action="store_true", help="accept a ticker missing from the symbol list")
+    w.add_argument("--config", type=Path, default=None)
+    w.set_defaults(func=cmd_watch)
     ib = sub.add_parser("inbox", help="unread alerts (HIGH first); `inbox ack all` marks them read")
     ib.add_argument("action", nargs="?", choices=("ack",), default=None)
     ib.add_argument("event_id", nargs="?", default=None, help="an event id, or `all`")
@@ -458,6 +596,7 @@ def build_parser() -> argparse.ArgumentParser:
     ls.add_argument("--all", action="store_true")
     sh = bs.add_parser("show")
     sh.add_argument("key")
+    bs.add_parser("results", help="what each plan returned by its time exit, per week (small sample, not evidence)")
     for nm, text in (("cancel", "you decided not to place the order"), ("skip", "you did not buy (use --gap-up if the open was above the band)")):
         x = bs.add_parser(nm, help=text)
         x.add_argument("key")
@@ -487,7 +626,7 @@ def build_parser() -> argparse.ArgumentParser:
     bkp.add_argument("--force", action="store_true", help="copy even if a recent verified copy exists")
     bkp.add_argument("--apply", action="store_true", help="restore: really replace the live databases")
     bkp.set_defaults(func=cmd_backup)
-    ui = sub.add_parser("ui", help="open the local screens (Overview, Holdings, Buy plans, Inbox, Journal, System) on this computer only")
+    ui = sub.add_parser("ui", help="open the local screens (Board, Overview, Holdings, Buy plans, Inbox, Journal, System) on this computer only")
     ui.add_argument("--config", type=Path, default=None)
     ui.add_argument("--port", type=int, default=8765)
     ui.add_argument("--open", action="store_true", help="open the default browser")
@@ -495,6 +634,8 @@ def build_parser() -> argparse.ArgumentParser:
     sch = sub.add_parser("schedule", help="print the Windows Task Scheduler task (you register it) or query its status")
     sch.add_argument("action", choices=("xml", "status"))
     sch.add_argument("--out", type=Path, default=None, help="write the task file (UTF-16) instead of printing")
+    sch.add_argument("--task", choices=("daily", "fundamentals"), default="daily",
+                     help="daily: the end-of-day run (default); fundamentals: the weekly financial-statement read")
     sch.add_argument("--config", type=Path, default=None, help="settings file the scheduled run should use")
     sch.set_defaults(func=cmd_schedule)
     d = sub.add_parser("demo", help="run the labelled synthetic demo (no credentials, no real data)")

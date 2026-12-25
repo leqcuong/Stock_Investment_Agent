@@ -403,6 +403,10 @@ class BasisCheckTests(unittest.TestCase):
         self.assertEqual(b.db.execute("SELECT status, error_code FROM crawl_job WHERE kind='rebase'").fetchone(),
                          ("refused", "REBASE_REFUSED"))
 
+    def test_rebase_accepts_a_large_split(self):
+        b, rc = self.rebase(ScaledSource(scale=0.48))          # a 1:1 bonus issue roughly halves the adjusted history
+        self.assertEqual((rc, b.rebased), (0, ["AAA"]))
+
     def test_rebase_refuses_a_shorter_history(self):
         b, rc = self.rebase(ScaledSource(scale=0.97, first_day="2024-01-01"))
         self.assertEqual(rc, bf.EXIT_MISMATCH)

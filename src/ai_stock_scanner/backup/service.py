@@ -1,7 +1,8 @@
 """Backup, verification and restore (ADR-004 item 8).
 
-What is protected: `app_state.sqlite` (your trades, plans, outcomes: the only data that cannot be re-created) and
-`scanner.sqlite` (run history, alert events). The price cache is re-downloadable and is not copied.
+What is protected: `app_state.sqlite` (your trades, plans, outcomes: the only data that cannot be re-created),
+`scanner.sqlite` (run history, alert events) and `fundamentals.sqlite` (financial statements with the date each value
+was first seen: a restated quarter cannot be read again as it was). The price cache is re-downloadable and is not copied.
 
 A copy is made with SQLite's online backup API, which takes a consistent snapshot even while another process writes
 (WAL contents included). It is written into `<stamp>.partial`, checked, given a manifest with SHA-256 and row counts, and
@@ -25,7 +26,10 @@ from ai_stock_scanner.ingest.sessions import VN_TZ
 from ai_stock_scanner.storage.db import MigrationError, connect, init_database, utc_z
 from ai_stock_scanner.storage.schema import APP_STATE_MIGRATIONS, SCANNER_MIGRATIONS
 
-FILES = {"app_state.sqlite": ("app_state", APP_STATE_MIGRATIONS), "scanner.sqlite": ("scanner", SCANNER_MIGRATIONS)}
+# name: (db_kind, migrations) for the files this app migrates; fundamentals.sqlite is written by
+# scripts/fundamentals/fetch.py with its own schema, so a drill checks it but does not migrate it.
+FILES = {"app_state.sqlite": ("app_state", APP_STATE_MIGRATIONS), "scanner.sqlite": ("scanner", SCANNER_MIGRATIONS),
+         "fundamentals.sqlite": (None, None)}
 MANIFEST = "manifest.json"
 DRILL_FILE = "last_restore_drill.json"
 STAMP = "%Y%m%dT%H%M%SZ"
@@ -252,6 +256,8 @@ def restore_drill(settings: Settings, now: dt.datetime, *, folder: Path | None =
                 _restore_files(Path(src), Path(tmp))
                 for f in manifest["files"]:
                     kind, migs = FILES[f["name"]]
+                    if kind is None:
+                        continue
                     try:
                         init_database(Path(tmp) / f["name"], migs, db_kind=kind, data_mode="real").close()   # must open and upgrade
                     except (sqlite3.DatabaseError, MigrationError) as exc:
@@ -287,6 +293,8 @@ def restore_live(settings: Settings, folder: Path, now: dt.datetime) -> dict:
     aside = data / f"pre-restore-{now.astimezone(dt.timezone.utc).strftime(STAMP)}"
     moved = []
     for name in FILES:
+        if FILES[name][0] is None and not (folder / name).exists():
+            continue                          # an older backup without statements leaves the live ones in place
         for suffix in ("", "-wal", "-shm"):
             p = data / (name + suffix)
             if p.exists():

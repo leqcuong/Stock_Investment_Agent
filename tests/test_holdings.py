@@ -23,7 +23,7 @@ from ai_stock_scanner.holdings.settlement import (SELL_LAG_SESSIONS, session_aft
 from ai_stock_scanner.ingest.sessions import VN_TZ  # noqa: E402
 from ai_stock_scanner.market import rules as mk  # noqa: E402
 from ai_stock_scanner.storage.db import connect, init_database, migrate  # noqa: E402
-from ai_stock_scanner.storage.schema import APP_STATE_MIGRATIONS, APP_STATE_V1, SCANNER_MIGRATIONS  # noqa: E402
+from ai_stock_scanner.storage.schema import APP_STATE_MIGRATIONS, APP_STATE_V1  # noqa: E402
 
 D = dt.date
 RULES = SellRules()
@@ -423,7 +423,7 @@ class TestCommands(unittest.TestCase):
         path = Path(self.tmp.name) / "old.sqlite"
         c = connect(path)
         migrate(c, [(1, APP_STATE_V1)])
-        self.assertEqual(migrate(c, APP_STATE_MIGRATIONS), [2, 3])
+        self.assertEqual(migrate(c, APP_STATE_MIGRATIONS), [2, 3, 4])
         self.assertEqual(c.execute("SELECT count(*) FROM trade").fetchone()[0], 0)
         c.close()
 

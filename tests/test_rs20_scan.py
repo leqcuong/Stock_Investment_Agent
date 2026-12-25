@@ -3,6 +3,7 @@
 Run: & "$HOME\\.venv\\Scripts\\python.exe" -m unittest discover -s tests -v
 """
 import datetime as dt
+from collections import Counter
 import sqlite3
 import sys
 import unittest
@@ -12,6 +13,9 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts" / "scan"))
 import rs20_scan as rs  # noqa: E402
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from ai_stock_scanner.analysis import snapshot as sn  # noqa: E402  (standard library only: importable here)
 
 DATES = [d.strftime("%Y-%m-%d") for d in pd.bdate_range("2026-10-05", periods=21)]  # 21 sessions
 ASOF = dt.date.fromisoformat(DATES[-1])
@@ -154,6 +158,35 @@ class Scan(unittest.TestCase):
         conn = self.db(trending(30))
         res = rs.run_scan(conn, asof=DATES[-1], today=ASOF)
         self.assertEqual(res["asof"], DATES[-1])
+
+
+class AgreesWithTheBoard(unittest.TestCase):
+    """Criteria C1 and C2 of the board (analysis/) must pick the same names as this baseline scan."""
+
+    def test_same_eligibility_percentiles_and_candidates(self):
+        stocks = trending(30)
+        jump = [100.0] * 10 + [116.0] * 11                   # +16%: beyond HOSE 7%+2%, inside UPCoM 15%+2%
+        stocks.update({"THN": ("HOSE", bars_from_closes([100.0] * 21, volume=10)),
+                       "JMP": ("HOSE", bars_from_closes(jump)),
+                       "UPC": ("UPCOM", bars_from_closes(jump)),                 # the same move is inside the UPCoM band
+                       "GAP": ("HNX", bars_from_closes([100.0] * 21)[1:]),
+                       "DWN": ("HNX", bars_from_closes([100 * 0.995 ** k for k in range(21)]))})
+        conn = make_db(stocks)
+        res = rs.run_scan(conn, "sma20", today=ASOF)
+        t = {"near_stop_pct": 0.03, "atr_lo": 0.03, "atr_hi": 0.12, "min_turnover_vnd": rs.MIN_TURNOVER_VND,
+             "min_ranked": 30, "pct_min": rs.PERCENTILE_MIN, "breadth_min": 0.5, "sector_min_names": 5, "coverage_min": 0.8, "near_pct_band": 10}
+        board = {r["symbol"]: r for r in sn.build(conn, session=DATES[-1], t=t).rows}
+        scan = dict(zip(res["ranked"].symbol, res["ranked"].percentile))
+        ranked = {s: r["metrics"]["rs20_pct"] for s, r in board.items() if r["metrics"]["rs20_pct"] is not None}
+        self.assertEqual(set(ranked), set(scan))
+        for s, p in scan.items():
+            self.assertAlmostEqual(ranked[s], round(p, 2), places=6, msg=s)
+        reasons = Counter(r["metrics"]["rs_reason"] for r in board.values() if r["metrics"]["rs_reason"])
+        self.assertEqual(reasons, res["reasons"])
+        ok = {s for s, r in board.items() if all(x["ok"] for x in r["criteria"] if x["id"] in ("C1", "C2"))}
+        picked = {c["symbol"] for c in res["candidates"]}
+        self.assertTrue(picked <= ok)
+        self.assertEqual(len(picked), min(len(ok), rs.MAX_CANDIDATES))
 
 
 if __name__ == "__main__":

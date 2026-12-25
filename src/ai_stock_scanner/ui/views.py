@@ -6,31 +6,45 @@ from __future__ import annotations
 
 import html
 
+from ai_stock_scanner.holdings.monitor import ALARMS
 from ai_stock_scanner.holdings.report import FLAG_TEXT, render_status
 from ai_stock_scanner.plans.report import render_plan, size_brief
 
-NAV = [("/", "Overview"), ("/holdings", "Holdings"), ("/plans", "Buy plans"), ("/inbox", "Inbox"), ("/journal", "Journal"), ("/system", "System")]
-ALARMS = ("INVALIDATED", "EXIT_REVIEW", "TAKE_PROFIT_REVIEW")
+NAV = [("/board", "Board"), ("/", "Overview"), ("/holdings", "Holdings"), ("/plans", "Buy plans"), ("/inbox", "Inbox"), ("/journal", "Journal"), ("/system", "System")]
 
-CSS = """
-:root{--fg:#1d2330;--mut:#5a6275;--bg:#f6f7f9;--card:#fff;--line:#d9dde5;--hi:#b3261e;--med:#8a5a00;--ok:#1b6e3c;--link:#0b57d0}
-*{box-sizing:border-box}body{margin:0;font:15px/1.5 system-ui,Segoe UI,Arial,sans-serif;color:var(--fg);background:var(--bg)}
-header{background:#1d2330;color:#fff;padding:.6rem 1.2rem;display:flex;gap:1.2rem;align-items:center;flex-wrap:wrap}
-header b{font-size:1.05rem}nav a{color:#cfd6e6;text-decoration:none;padding:.25rem .55rem;border-radius:4px}
-nav a.on,nav a:hover{background:#34405a;color:#fff}main{max-width:1100px;margin:1rem auto;padding:0 1rem 3rem}
-h1{font-size:1.3rem;margin:.2rem 0 .8rem}h2{font-size:1.05rem;margin:1.4rem 0 .5rem}
-.card{background:var(--card);border:1px solid var(--line);border-radius:6px;padding:.8rem 1rem;margin:.6rem 0}
-.banner{border-left:5px solid var(--med);background:#fff8e6}.banner.bad{border-left-color:var(--hi);background:#fdecea}
-.banner.good{border-left-color:var(--ok);background:#eaf6ee}
-table{border-collapse:collapse;width:100%;background:var(--card)}th,td{border:1px solid var(--line);padding:.35rem .55rem;text-align:left;vertical-align:top}
-th{background:#eef0f5;font-weight:600}td.n{text-align:right;font-variant-numeric:tabular-nums}
+# One dark token layer for every page (spec v3 S12). Text colours reach 4.5:1 on --surface and --bg (tests/test_ui_theme.py).
+# Vietnamese market colours: up green, down red, reference yellow, ceiling purple, floor cyan; colour is never the only signal.
+TOKENS = {"bg": "#0B0E14", "surface": "#131722", "hover": "#1E222D", "line": "#2A2E39", "fg": "#E2E8F0", "mut": "#848E9C",
+          "up": "#2EBD85", "down": "#F85A6A", "ref": "#F0B90B", "ceil": "#D47CFF", "floor": "#3CC8E6", "brand": "#2962FF",
+          "link": "#7AA2FF", "sel": "#172033", "warn-bg": "#221D0C", "bad-bg": "#2A1419", "good-bg": "#0F241C"}
+TEXT_TOKENS = ("fg", "mut", "up", "down", "ref", "ceil", "floor", "link")      # text colours ...
+BACKGROUNDS = ("bg", "surface", "hover", "sel", "warn-bg", "bad-bg", "good-bg")  # ... on every background
+
+CSS = ":root{" + ";".join(f"--{k}:{v}" for k, v in TOKENS.items()) + "}" + """
+*{box-sizing:border-box}body{margin:0;font:14px/1.5 Inter,"Segoe UI",system-ui,sans-serif;color:var(--fg);background:var(--bg)}
+header{background:var(--bg);border-bottom:1px solid var(--line);padding:.5rem 1.2rem;display:flex;gap:1.2rem;align-items:center;flex-wrap:wrap}
+header b{font-size:1.02rem;letter-spacing:.02em}nav a{color:var(--mut);text-decoration:none;padding:.25rem .6rem;border-radius:4px}
+nav a.on{background:var(--brand);color:#fff}nav a:hover:not(.on){background:var(--hover);color:var(--fg)}
+main{max-width:1100px;margin:1rem auto;padding:0 1rem 3rem}
+h1{font-size:1.25rem;margin:.2rem 0 .8rem}h2{font-size:1.02rem;margin:1.3rem 0 .5rem}h3{font-size:.95rem}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:6px;padding:.8rem 1rem;margin:.6rem 0}
+.banner{border-left:4px solid var(--ref);background:var(--warn-bg)}.banner.bad{border-left-color:var(--down);background:var(--bad-bg)}
+.banner.good{border-left-color:var(--up);background:var(--good-bg)}
+table{border-collapse:collapse;width:100%;background:var(--surface)}th,td{border-bottom:1px solid var(--line);padding:.35rem .55rem;text-align:left;vertical-align:top}
+th{background:var(--hover);font-weight:600;color:var(--mut)}td.n,.n{text-align:right;font-variant-numeric:tabular-nums}
+tr:hover td{background:var(--hover)}
 .tag{display:inline-block;padding:0 .45rem;border-radius:3px;font-size:.8rem;font-weight:600;border:1px solid currentColor}
-.HIGH{color:var(--hi)}.MEDIUM{color:var(--med)}.INFO,.HOLD{color:var(--ok)}.mut{color:var(--mut)}
-pre{white-space:pre-wrap;background:#f1f3f8;border:1px solid var(--line);border-radius:4px;padding:.6rem;margin:.4rem 0;font:13px/1.45 Consolas,monospace}
+.HIGH{color:var(--down)}.MEDIUM{color:var(--ref)}.INFO,.HOLD{color:var(--up)}.mut{color:var(--mut)}
+.up{color:var(--up)}.dn{color:var(--down)}.ref{color:var(--ref)}.ce{color:var(--ceil)}.fl{color:var(--floor)}
+.ok{color:var(--up);font-weight:600}.no{color:var(--down);font-weight:600}
+code,pre{font-family:"Cascadia Mono",Consolas,monospace}
+pre{white-space:pre-wrap;background:var(--bg);border:1px solid var(--line);border-radius:4px;padding:.6rem;margin:.4rem 0;font-size:13px;line-height:1.45}
 form{margin:.4rem 0}.row{display:flex;gap:.7rem;flex-wrap:wrap;align-items:flex-end}.row label{display:flex;flex-direction:column;font-size:.82rem;color:var(--mut)}
-input,select,textarea{font:inherit;padding:.3rem .4rem;border:1px solid #aab1c1;border-radius:4px;min-width:7rem}textarea{width:100%;min-height:4rem}
-button{font:inherit;padding:.35rem .9rem;border:1px solid #2b4a9a;background:#2b4a9a;color:#fff;border-radius:4px;cursor:pointer}
-button.sec{background:#fff;color:#2b4a9a}a{color:var(--link)}details summary{cursor:pointer}small,.small{font-size:.85rem}
+input,select,textarea{font:inherit;padding:.3rem .4rem;border:1px solid var(--line);background:var(--bg);color:var(--fg);border-radius:4px;min-width:7rem}
+textarea{width:100%;min-height:4rem}input:focus,select:focus,textarea:focus,button:focus-visible,a:focus-visible{outline:2px solid var(--brand);outline-offset:1px}
+button{font:inherit;padding:.35rem .9rem;border:1px solid var(--brand);background:var(--brand);color:#fff;border-radius:4px;cursor:pointer}
+button.sec{background:transparent;color:var(--link)}button[aria-pressed=true]{background:var(--brand);color:#fff}
+a{color:var(--link)}details summary{cursor:pointer}small,.small{font-size:.85rem}
 footer{color:var(--mut);font-size:.85rem;margin-top:2rem}
 """
 
@@ -43,14 +57,20 @@ def money(v) -> str:
     return "n/a" if v is None else f"{v:,.0f}"
 
 
-def layout(title: str, active: str, body: str, *, msg: str | None = None, level: str = "ok") -> str:
+def layout(title: str, active: str, body: str, *, msg: str | None = None, level: str = "ok", lang: str = "en",
+           extra_css: str = "", main_class: str = "", scripts: tuple[str, ...] = (), refresh_s: int | None = None) -> str:
+    """`scripts` are local /static/ paths (only the board has any; its CSP allows 'self' scripts and nothing else).
+    `refresh_s`: reload the page after this many seconds (a meta tag, so pages without scripts can do it)."""
     nav = "".join(f'<a href="{h}"{" class=on" if h == active else ""}>{esc(n)}</a>' for h, n in NAV)
     flash = ""
     if msg:
         flash = f'<div class="card banner {"bad" if level == "err" else "good"}" role="status">{esc(msg)}</div>'
-    return (f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
-            f"<title>{esc(title)} - AI Stock Scanner</title><style>{CSS}</style></head><body>"
-            f'<header><b>AI Stock Scanner</b><nav>{nav}</nav></header><main>{flash}<h1>{esc(title)}</h1>{body}'
+    tags = "".join(f'<script src="{esc(x)}" defer></script>' for x in scripts if x.startswith("/static/"))
+    tags += f'<meta http-equiv="refresh" content="{int(refresh_s)}">' if refresh_s else ""
+    cls = f' class="{esc(main_class)}"' if main_class else ""
+    return (f'<!doctype html><html lang="{esc(lang)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
+            f"<title>{esc(title)} - AI Stock Scanner</title><style>{CSS}{extra_css}</style>{tags}</head><body>"
+            f'<header><b>AI Stock Scanner</b><nav>{nav}</nav></header><main{cls}>{flash}<h1>{esc(title)}</h1>{body}'
             f'<footer>Analysis only. Nothing on these screens is an order, advice or a promise about price. Prices are vendor '
             f"end-of-day estimates. This page is served only to this computer.</footer></main></body></html>")
 
@@ -159,6 +179,7 @@ def holdings(c: dict, token: str) -> str:
         out.append("<h2>Details</h2>")
         for s in sorted(ss, key=lambda x: (order[x["severity"]], x["ticker"])):
             out.append(f'<details class="card"><summary><b>{esc(s["ticker"])}</b> {esc(s["state"])}</summary><pre>{esc(render_status_dict(s))}</pre></details>')
+    out.append(rebase_notices(c.get("rebased") or [], token, "/holdings"))
     for t, q in c["untracked"]:
         out.append(f'<div class="card banner">{esc(t)}: the broker shows {q:,} shares that are not in your ledger. Record the trades below.</div>')
 
@@ -272,10 +293,80 @@ def journal(c: dict, token: str) -> str:
 
 
 # ------------------------------------------------------------------------------------------------ system
+def _minutes(s: int | None) -> str:
+    h, m = divmod(round((s or 0) / 60), 60)
+    return f"{h} h {m:02d} min" if h else f"{m} min"
+
+
+def session_line(ses: dict | None) -> str:
+    """The data source's session (spec v2 F7.2) in one English line; empty when the source needs none."""
+    st, src = (ses or {}).get("state"), (ses or {}).get("source")
+    if st in ("OK", "SOON"):
+        return (f"{src} session valid until {ses['expires_at'][11:16]} {ses['expires_at'][8:10]}/{ses['expires_at'][5:7]} "
+                f"({ses['hours_left']} h left)" + (": open a new one soon with `vnstock auth " + src + "` in your own terminal."
+                                                   if st == "SOON" else "."))
+    if st == "EXPIRED":
+        return (f"{src} session has EXPIRED: no new prices until you open one with `vnstock auth {src}` in your own terminal "
+                "(the OTP is typed there, never here).")
+    if st == "UNKNOWN":
+        return f"{src} session: cannot be read (the rest of the tool works as usual)."
+    return ""
+
+
+def key_line(key: dict | None) -> str:
+    """The financial-statement source's key countdown (spec v3 S11a) in one English line; empty when nothing expires."""
+    st, src = (key or {}).get("state"), (key or {}).get("source")
+    if st == "UNKNOWN":
+        return f"{src} key: its expiry cannot be read (statements already stored stay usable)."
+    if st not in ("OK", "SOON", "DUE"):
+        return ""
+    renew = (f" Create a new key on the {src.upper()} site, then store it with `vnstock keys set {src}` in your own terminal "
+             "(never in this tool or its config file).")
+    if st == "DUE":
+        return f"{src} key expired on {key['due_on']}: financial statements cannot be fetched." + renew
+    return f"{src} key valid until {key['due_on']} ({key['days_left']} day(s) left)." + (renew if st == "SOON" else "")
+
+
+def rebase_notices(items: list[dict], token: str, nxt: str) -> str:
+    """Held names whose price history was replaced after the oldest open lot (spec v3 A-F6-a), each with a "Seen" button."""
+    return "".join(
+        f'<div class="card banner"><b>{esc(n["ticker"])}</b>: price history adjusted on {esc(n["rebase_date"])} (dividend, bonus '
+        f'or split). Your cost from {esc(n["opened_on"])} is NOT adjusted, so mark, P&amp;L and the stop distance compare an '
+        "adjusted price with an unadjusted cost. Check the corporate action and update the stop if needed."
+        + form("rebase_ack", token, nxt, [], "Seen", hidden={"ticker": n["ticker"], "date": n["rebase_date"]}, secondary=True)
+        + "</div>" for n in items)
+
+
+def _tasks(tasks: list[dict]) -> str:
+    if not tasks:
+        return '<h2>Running now</h2><div class="card mut">Nothing is running.</div>'
+    rows = []
+    for t in tasks:
+        if t["kind"] == "ingest":
+            what = (f"Refresh for session {esc(t['session'])}: {t['done']:,}" + (f" of {t['planned']:,}" if t.get("planned") else "")
+                    + " symbols fetched" + (f", {t['failed']:,} failed" if t["failed"] else "")
+                    + (f", {t['rebased']:,} histories replaced" if t["rebased"] else "")
+                    + (f", {t['refused']:,} replacements refused (see the crawl log)" if t["refused"] else "")
+                    + (f". About {_minutes(t['eta_s'])} left at this pace." if t.get("eta_s") else "."))
+        elif t["kind"] == "fundamentals":
+            what = (f"Financial statements: {t['done']:,} of {t['planned']:,} names read" + (f", {t['failed']:,} statement(s) failed" if t["failed"] else "")
+                    + (f". About {_minutes(t['eta_s'])} left." if t.get("eta_s") else "."))
+        else:
+            what = f"Analysis for session {esc(t['session'])}: holdings, market snapshot and plans."
+        rows.append(f"<li>{what} <span class='small mut'>Started {esc(t['started_at'])} UTC, {_minutes(t['elapsed_s'])} ago.</span></li>")
+    return (f"<h2>Running now</h2><div class='card'><ul>{''.join(rows)}</ul><div class='small mut'>Read-only. This page reloads "
+            "itself every 30 seconds while something runs; another refresh or analysis waits until this one ends (a statement "
+            "fetch does not hold them up).</div></div>")
+
+
 def system(c: dict, token: str) -> str:
-    out = [f'<h2>Data</h2><div class="card"><pre>{esc(c["freshness_text"])}</pre>'
+    ses, key = session_line(c.get("session")), key_line(c.get("key"))
+    out = [_tasks(c.get("tasks") or []),
+           f'<h2>Data</h2><div class="card"><pre>{esc(c["freshness_text"])}</pre>'
            + (f'<div class="small">Last refresh attempt: {esc(c["last_ingest"]["status"])}'
-              + (f' ({esc(c["last_ingest"]["error_code"])})' if c["last_ingest"].get("error_code") else "") + "</div>" if c.get("last_ingest") else "") + "</div>"]
+              + (f' ({esc(c["last_ingest"]["error_code"])})' if c["last_ingest"].get("error_code") else "") + "</div>" if c.get("last_ingest") else "")
+           + (f'<div class="small">Data source: {esc(ses)}</div>' if ses else "")
+           + (f'<div class="small">Financial statements: {esc(key)}</div>' if key else "") + "</div>"]
     b = c["backup"]
     drill = b.get("drill")
     out.append(f'<h2>Backup</h2><div class="card">{esc(c["backup_line"])}<br><span class="small mut">Location: {esc(c["backup_dir"])}'

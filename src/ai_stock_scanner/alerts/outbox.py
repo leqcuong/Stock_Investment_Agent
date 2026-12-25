@@ -76,6 +76,41 @@ def vanished(conn: sqlite3.Connection, current: set[str]) -> list[str]:
     return [t for t, st in conn.execute("SELECT ticker, state FROM holding_state_latest") if st != "CLOSED" and t not in current]
 
 
+def watch_previous(conn: sqlite3.Connection, session: str) -> dict[str, str]:
+    """Each watched ticker's latest state in a session BEFORE `session` (the WEAKENING rule looks one session back)."""
+    return dict(conn.execute("SELECT l.ticker, l.state FROM watchlist_state_log l JOIN (SELECT ticker, MAX(log_id) m FROM "
+                             "watchlist_state_log WHERE session_date<? GROUP BY ticker) x ON x.m=l.log_id", (session,)))
+
+
+def watch_transitions(conn: sqlite3.Connection, states: dict[str, dict]) -> list[Transition]:
+    """Compare each watched ticker's state with its latest stored one; a ticker taken off the list becomes REMOVED."""
+    prev_rows = dict(conn.execute("SELECT ticker, state FROM watchlist_state_latest"))
+    out = []
+    for t in sorted(states):
+        prev = prev_rows.get(t)
+        prev = None if prev == "REMOVED" else prev
+        emit, sev = classify(prev, states[t]["state"], "watchlist")
+        out.append(Transition(t, prev, states[t]["state"], emit, sev, {"ticker": t, **states[t]}))
+    out += [Transition(t, st, "REMOVED", False, "INFO", {"ticker": t}) for t, st in sorted(prev_rows.items())
+            if st != "REMOVED" and t not in states]
+    return out
+
+
+def record_watchlist(conn: sqlite3.Connection, *, run_id: int, session: str, vintage: int, transitions: list[Transition],
+                     late: bool = False, synthetic: bool = False, now: dt.datetime) -> int:
+    """State rows and events (context 'watchlist') inside the caller's transaction. Returns the number of new events.
+    The payload has reasons and no quantity: a watched name is never treated as owned (A-F2-b)."""
+    stamp, n = utc_z(now), 0
+    for t in transitions:
+        conn.execute("INSERT INTO watchlist_state_log(run_id,ticker,session_date,vintage_seq,state,status_json,created_at) "
+                     "VALUES(?,?,?,?,?,?,?)", (run_id, t.ticker, session, vintage, t.new, json.dumps(t.status), stamp))
+        if t.emit:
+            n += _insert_event(conn, event_key("TRANSITION", t.ticker, "watchlist", t.prev, t.new, session, vintage), run_id,
+                               "TRANSITION", t.ticker, "watchlist", t.prev, t.new, session, vintage, t.severity, late, synthetic,
+                               t.status, stamp)
+    return n
+
+
 def digest_key(session: str, vintage: int) -> str:
     return event_key("DIGEST", None, "system", None, None, session, vintage)
 

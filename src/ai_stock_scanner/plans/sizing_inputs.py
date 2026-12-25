@@ -15,11 +15,10 @@ import statistics
 from fractions import Fraction as F
 
 from ai_stock_scanner.config import Settings, Sizing
+from ai_stock_scanner.holdings.ledger import ALARMS
 from ai_stock_scanner.holdings.settlement import sessions_held
 from ai_stock_scanner.sizing import engine as eng
 
-PRICE_UNIT = 1000
-ALARMS = ("INVALIDATED", "EXIT_REVIEW", "TAKE_PROFIT_REVIEW")
 INDEX = "VNINDEX"
 
 

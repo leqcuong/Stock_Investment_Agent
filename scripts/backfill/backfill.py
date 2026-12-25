@@ -15,7 +15,7 @@ different price basis or unit, or a re-adjustment after a corporate action, make
 the stored history. Such a symbol is NOT written (job status 'mismatch', exit code 4) and needs a human decision.
 With --rebase (the human decision) a refused symbol's stored history is replaced, in one transaction, by the
 source's full history; the old rows are archived in daily_bars_superseded. A rebase is itself refused when the
-price unit differs (ratio outside NO_OVERLAP_RANGE) or the source's history would be shorter than the stored one.
+price unit differs (ratio outside UNIT_RATIO_RANGE, i.e. near x1000) or the source's history would be shorter than the stored one.
 
 Safety: fixed spacing between calls (default 10 s), stop on policy/auth/credential problems, wait and retry on
 quota limits, idempotent inserts. Run with the vnstock venv:
@@ -61,6 +61,7 @@ BASIS_REL_TOL = 0.005        # closes agree when within 0.5% ...
 BASIS_ABS_TOL = 0.006        # ... or 0.006 (6 VND in thousand-VND prices: rounding of very cheap stocks)
 NO_OVERLAP_RANGE = (0.5, 2.0)  # with nothing to compare, a first new close outside this x the last stored is refused
 EXIT_MISMATCH = 4
+UNIT_RATIO_RANGE = (0.05, 20.0)  # a rebase ratio outside this is a unit error (x1000); a large split or bonus (~x0.5) is not
 REBASE_START_SLACK_DAYS = 10   # the source's history may start this much later than the stored one (holidays)
 REBASE_UNIT_DAYS = 30          # stored days compared with the source's full history to rule out a unit change
 
@@ -491,7 +492,7 @@ class Backfill:
         ratios = [closes[d] / c for d, c in recent if d in closes]
         if recent and not ratios:
             return "no stored day to compare with the source's history, so the price unit cannot be confirmed"
-        lo, hi = NO_OVERLAP_RANGE
+        lo, hi = UNIT_RATIO_RANGE
         if ratios and not lo <= statistics.median(ratios) <= hi:
             return f"source/stored price ratio {statistics.median(ratios):.4g}: a different price unit, not a re-adjustment"
         return None

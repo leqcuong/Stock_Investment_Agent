@@ -4,10 +4,9 @@ from __future__ import annotations
 
 from ai_stock_scanner.alerts.outbox import Operational, Transition
 from ai_stock_scanner.backup.service import footer_line
+from ai_stock_scanner.holdings.monitor import ALARMS
 from ai_stock_scanner.holdings.report import FLAG_TEXT
 from ai_stock_scanner.plans.report import size_brief
-
-ALARMS = ("INVALIDATED", "EXIT_REVIEW", "TAKE_PROFIT_REVIEW")
 
 
 def operational_events(last_ingest: dict | None, freshness: dict | None) -> list[Operational]:
@@ -17,6 +16,40 @@ def operational_events(last_ingest: dict | None, freshness: dict | None) -> list
         out.append(Operational("VNSTOCK_AUTH_REQUIRED", "MEDIUM",
                                "The data source needs your action (licence or login); prices are not being refreshed."))
     return out
+
+
+def market_line(market: dict) -> str:
+    """One observational line (spec v2 F4): it never blocks a plan and is not a forecast."""
+    b, above = market.get("breadth"), market.get("vnindex_above_sma50")
+    return (f"Market context (observational, EXPERIMENTAL): {market['state']}"
+            + (f" - VNINDEX {'above' if above else 'below'} its SMA50" if above is not None else "")
+            + (f"; {b:.0%} of {market['breadth_names']:,} eligible names close above their SMA20" if b is not None else "") + ".")
+
+
+def scan_lines(scan: dict, session: str) -> list[str]:
+    """The market scan of the run (spec v2 F3): what was ranked, and why plans were or were not made."""
+    st = scan["status"]
+    if st == "NO_SNAPSHOT":
+        return ["Market scan: not run (no market snapshot)."]
+    L = [f"Market scan (R06 baseline, observational): {scan['candidates']} candidate(s), {scan['near']} near "
+         f"(one of C1/C2 short), {scan['ranked']:,} names ranked."]
+    if st == "STALE":
+        L.append(f"No plan: prices end {scan['asof']}, before session {session}. An old ranking is not tomorrow's setup.")
+    elif st == "PARTIAL_RANKING":
+        L.append(f"PARTIAL_RANKING: {scan['covered']:,} of {scan['liquid']:,} liquid names have a price for {scan['asof']} "
+                 f"({scan['coverage']:.0%}; {scan['coverage_min']:.0%} needed). No plan is made from a partial ranking.")
+    elif st == "INSUFFICIENT_CROSS_SECTION":
+        L.append(f"No ranking: only {scan['eligible']:,} eligible names. No plan.")
+    elif st == "NO_CANDIDATES":
+        L.append("NO_CANDIDATES: no name meets the baseline today. This is a valid result, not a market call.")
+    elif scan.get("plan_error"):
+        L.append(f"Plans could not be built ({scan['plan_error']}); the ranking is on the board.")
+    elif scan.get("not_saved"):
+        L.append("No plan saved: " + "; ".join(scan["not_saved"]) + ".")
+    else:
+        made = {k: sum(1 for v in scan.get("plans", {}).values() if v == k) for k in ("created", "revised", "unchanged")}
+        L.append("Plans from the scan: " + (", ".join(f"{n} {k}" for k, n in made.items() if n) or "none") + ".")
+    return L
 
 
 def _holding_line(s: dict) -> list[str]:
@@ -39,7 +72,9 @@ def _holding_line(s: dict) -> list[str]:
 
 def build_digest(*, session: str, transitions: list[Transition], freshness: dict | None, late: bool,
                  scheduled_for: str | None = None, run_at: str | None = None, synthetic: bool = False,
-                 last_ingest: dict | None = None, untracked_broker: list | None = None, setups: list[dict] | None = None, backup: dict | None = None) -> dict:
+                 last_ingest: dict | None = None, untracked_broker: list | None = None, setups: list[dict] | None = None, backup: dict | None = None,
+                 market: dict | None = None, watch: list[Transition] | None = None, scan: dict | None = None,
+                 results: list[dict] | None = None, key: dict | None = None, rebased: list[dict] | None = None) -> dict:
     statuses = [t.status for t in transitions]
     alarms = [s for s in statuses if s["state"] in ALARMS]
     lacking = [s for s in statuses if s["state"] == "INSUFFICIENT_DATA"]
@@ -58,6 +93,8 @@ def build_digest(*, session: str, transitions: list[Transition], freshness: dict
                  + ".")
     else:
         L.append("Data: no price data found.")
+    if market:
+        L.append(market_line(market))
     L += ["", "1. HOLDINGS NEEDING REVIEW  (always shown first; never hidden by acknowledgement)"]
     if alarms:
         for s in sorted(alarms, key=lambda x: x["ticker"]):
@@ -79,17 +116,33 @@ def build_digest(*, session: str, transitions: list[Transition], freshness: dict
     for t, qty in (untracked_broker or []):
         L.append(f"   {t}: the broker shows {qty:,} shares that are not in your ledger.")
     L += ["", "2. CONDITIONAL BUY SETUPS FOR THE NEXT SESSION  (for review; not orders, not advice)"]
+    if scan:
+        L += [f"   {x}" for x in scan_lines(scan, session)]
     if setups:
         for p in setups:
             L.append(f"   {p['ticker']:<6} buy only at or below {p['entry_cap_vnd']:,} on {p['entry_session']}; stop {p['stop_vnd'] or 0:,}; "
                      f"{size_brief(p)}  ({p['plan_key']})")
         L.append("   Above the band at the open: skip, do not chase. Details: ai-scanner buy show <id>.")
     else:
-        L.append("   None saved. An empty section says nothing about the market: the baseline scan is run separately (`buy scan`).")
+        L.append("   No open setup. An empty section says nothing about the market.")
+    if results:
+        L.append(f"   Plan results stored at the time exit: {len(results)} ("
+                 + ", ".join(f"{r['ticker']} {r['status']}" + (f" {r['ret_net']:+.1%}" if r["ret_net"] is not None else "")
+                             for r in results)
+                 + "). Small sample, not evidence; see `ai-scanner buy results`.")
+    L += ["", "3. WATCHLIST  (EXPERIMENTAL rules; a watched name is never treated as owned)"]
+    watched = [t for t in (watch or []) if t.new != "REMOVED"]
+    for t in watched:
+        L.append(f"   {t.ticker:<6} {t.new:<18} {'; '.join(t.status.get('reasons', []))}"
+                 + (f"  (was {t.prev})" if t.prev and t.prev != t.new else ""))
+    if watch is None:
+        L.append("   Not evaluated: no market snapshot in this run.")
+    elif not watched:
+        L.append("   No tickers on the watchlist. Add one with `ai-scanner watch add TICKER`.")
     changes = [t for t in transitions if t.prev != t.new and not (t.prev is None and t.new == "HOLD")]
-    L += ["", "3. CHANGES SINCE LAST DIGEST"]
+    L += ["", "4. CHANGES SINCE LAST DIGEST"]
     L += [f"   {t.ticker}  {t.prev or 'new'} -> {t.new}" for t in changes] or ["   (none)"]
-    L += ["", "4. DATA QUALITY AND SYSTEM"]
+    L += ["", "5. DATA QUALITY AND SYSTEM"]
     sysl = []
     if freshness and freshness.get("status") == "STALE":
         sysl.append("Prices are stale: nothing here is current until the data refresh works.")
@@ -104,9 +157,15 @@ def build_digest(*, session: str, transitions: list[Transition], freshness: dict
         sysl.append("Some P&L is gross: fees or tax are missing.")
     if any("SESSION_DATES_UNCONFIRMED" in s["flags"] for s in statuses):
         sysl.append("Some settlement dates run past the confirmed calendar.")
+    for n in rebased or []:
+        sysl.append(f"{n['ticker']}: price history adjusted on {n['rebase_date']}; your cost from {n['opened_on']} is not adjusted, "
+                    "so its P&L and stop distance mix adjusted and unadjusted prices. Mark it as seen on the Holdings page.")
+    if key and key.get("state") in ("SOON", "DUE"):
+        sysl.append(f"{key['source']} key " + ("EXPIRED" if key["state"] == "DUE" else f"expires in {key['days_left']} day(s)")
+                    + f" ({key['due_on']}): store a new one with `vnstock keys set {key['source']}` in your own terminal.")
     sysl.append(footer_line(backup) if backup else "Backup: status not checked in this run.")
     L += [f"   {x}" for x in sysl]
     L += ["", "Analysis only. No order is placed by this tool. Trailing and default-target rules are experimental."]
     counts = {"alarms": len(alarms), "cannot_evaluate": len(lacking), "hold": len(rest), "changes": len(changes),
-              "setups": len(setups or [])}
+              "setups": len(setups or []), "watch": len(watched), "candidates": (scan or {}).get("candidates", 0)}
     return {"text": "\n".join(L), "counts": counts, "late": late, "session": session}

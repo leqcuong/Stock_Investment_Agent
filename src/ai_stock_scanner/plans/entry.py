@@ -15,10 +15,10 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+from ai_stock_scanner.analysis.features import PRICE_UNIT
 from ai_stock_scanner.config import Sizing
 from ai_stock_scanner.market.rules import floor_to_tick, price_limits, tick_size
 
-PRICE_UNIT = 1000
 ENTRY_CAP = 1.02                 # baseline rule (R06): limit cap = 1.02 x signal close, clamped to the band ceiling
 BASELINE = "rs20_sma20"
 _NAME = re.compile(r"_(\d{4}-\d{2}-\d{2})\.csv$")
@@ -68,6 +68,20 @@ def read_scan_csv(path: Path) -> list[Candidate]:
                     raise ScanFileError(f"{path.name} line {n}: unreadable row ({exc})") from exc
     except OSError as exc:
         raise ScanFileError(f"cannot read {path}: {exc}") from exc
+    return out
+
+
+def from_snapshot(rows: list[dict]) -> list[Candidate]:
+    """The ranked rows of the daily snapshot (analysis/snapshot.py) as scan candidates: the same fields rs20_scan writes
+    (r20, SMA20, NATR14 = mean of 14 true ranges / close, median turnover of 20 sessions), so `pick` treats both alike."""
+    out = []
+    for r in rows:
+        m = r["metrics"]
+        if m.get("rs20_pct") is None or None in (m.get("close"), m.get("sma_20"), m.get("atr14_pct"), m.get("ret_20")):
+            continue
+        out.append(Candidate(r["symbol"], m["exchange"], round(m["close"] * PRICE_UNIT), m["ret_20"],
+                             round(m["sma_20"] * PRICE_UNIT), m["atr14_pct"], float(m["turnover20_vnd"]), m["rs20"],
+                             m["rs20_pct"], m["close"] > m["sma_20"]))
     return out
 
 

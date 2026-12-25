@@ -18,19 +18,18 @@ from __future__ import annotations
 import datetime as dt
 import sqlite3
 from dataclasses import asdict, dataclass, field
-from pathlib import Path
 
+from ai_stock_scanner.analysis.features import PRICE_UNIT, atr          # the one ATR and price unit of the app
+from ai_stock_scanner.analysis.snapshot import rebase_dates
 from ai_stock_scanner.config import SellRules, Settings
-from ai_stock_scanner.holdings.commands import load_trades
-from ai_stock_scanner.holdings.ledger import Position, replay
+from ai_stock_scanner.holdings.commands import load_trades, rebase_acks
+from ai_stock_scanner.holdings.ledger import ALARMS, Position, replay
 from ai_stock_scanner.holdings.settlement import session_after, sellable_at_next_open, sessions_held
 from ai_stock_scanner.ingest.sessions import closed_dates, expected_session, sessions_between
 from ai_stock_scanner.market.rules import closed_at_floor
 from ai_stock_scanner.storage.db import connect
 
-ALARMS = ("INVALIDATED", "EXIT_REVIEW", "TAKE_PROFIT_REVIEW")
 SEVERITY = {"INVALIDATED": "HIGH", "EXIT_REVIEW": "HIGH", "TAKE_PROFIT_REVIEW": "HIGH", "INSUFFICIENT_DATA": "MEDIUM", "HOLD": "INFO"}
-PRICE_UNIT = 1000        # vendor bars are in thousand VND; trades and plans are in VND
 
 
 @dataclass(frozen=True)
@@ -82,14 +81,6 @@ class HoldingStatus:
 
     def as_dict(self) -> dict:
         return asdict(self)
-
-
-def atr(bars: list[Bar], period: int) -> float | None:
-    """Simple mean of the last `period` true ranges (needs period + 1 bars)."""
-    if len(bars) < period + 1:
-        return None
-    trs = [max(b.high - b.low, abs(b.high - p.close), abs(b.low - p.close)) for p, b in zip(bars[-period - 1:-1], bars[-period:])]
-    return sum(trs) / period
 
 
 def assess(pos: Position, plan: Plan | None, bars: list[Bar], *, asof: dt.date, rules: SellRules, closed=frozenset(),
@@ -240,6 +231,29 @@ class MonitorReport:
     statuses: list[HoldingStatus]
     untracked_broker: list[tuple[str, int]]     # held at the broker, absent from the ledger
     realised: dict[str, tuple[int, bool]]       # ticker -> (realised P&L, fees complete) for positions with sells
+
+
+def rebase_notices(settings: Settings) -> list[dict]:
+    """Held names whose stored price history was replaced (refresh --rebase) on or after the oldest open lot and that
+    the owner has not marked as seen: [{ticker, rebase_date, opened_on}]. The ledger's costs are never adjusted, so
+    marks and P&L for these names compare an adjusted price with an unadjusted cost (spec v3 S11a, A-F6-a)."""
+    if not (settings.app_state_db.exists() and settings.crawl_db.exists()):
+        return []
+    app = connect(settings.app_state_db, readonly=True)
+    try:
+        book, acks = replay(load_trades(app)), rebase_acks(app)
+    finally:
+        app.close()
+    held = {t: p.opened_on for t, p in book.items() if p.quantity > 0 and p.opened_on}
+    if not held:
+        return []
+    crawl = connect(settings.crawl_db, readonly=True)
+    try:
+        rebased = rebase_dates(crawl)
+    finally:
+        crawl.close()
+    return [{"ticker": t, "rebase_date": rebased[t], "opened_on": o.isoformat()} for t, o in sorted(held.items())
+            if t in rebased and rebased[t] >= o.isoformat() and (t, rebased[t]) not in acks]
 
 
 def monitor_holdings(settings: Settings, now: dt.datetime) -> MonitorReport:

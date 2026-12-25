@@ -42,6 +42,7 @@ class Vnstock(_Strict):
     source's Open API key (`vnstock keys set <source>`); the key never goes in this file."""
     python: Path | None = None     # None: the standard location ~/.venv/Scripts/python.exe
     source: VnstockSource | None = None   # None: not chosen yet, so a refresh is blocked (never guessed)
+    session_warn_hours: float = Field(default=2, gt=0, le=24)   # EXPERIMENTAL: warn when the source's session ends sooner
 
     def resolved_python(self) -> Path:
         return self.python or Path.home() / ".venv" / "Scripts" / "python.exe"
@@ -82,6 +83,28 @@ class Sizing(_Strict):
     min_percentile: float = Field(default=90.0, ge=0, le=100)
 
 
+class Analysis(_Strict):
+    """The daily snapshot and board (spec v2 6.2). EXPERIMENTAL thresholds (D4), always shown as such. The R06 baseline
+    values (percentile 90, close above SMA20, 10 bn VND liquidity) are a frozen registration and stay constants in
+    analysis/features.py; the ATR band of criterion C4 is the default-stop range of `sizing` (stop_min_pct..stop_max_pct)."""
+    breadth_min: float = Field(default=0.5, gt=0, lt=1)          # share of eligible names above SMA20 for "wide" breadth
+    sector_min_names: int = Field(default=5, ge=1)                # fewer eligible names: the sector median is not shown
+    min_ranked: int = Field(default=30, ge=2)                     # fewer eligible names: no RS20 percentile at all
+    near_stop_pct: float = Field(default=0.03, gt=0, lt=1)        # a held close within this above the stop is pointed out
+    coverage_min: float = Field(default=0.8, gt=0, le=1)          # liquid names priced on the session, below: no buy plans
+    near_pct_band: float = Field(default=10, ge=0, le=50)         # "near": above SMA20 and this close below the percentile
+
+
+class Fundamentals(_Strict):
+    """Quarterly financial statements (spec v3 S11b), fetched by `ai-scanner fundamentals` through vnstock. The source's
+    Open API key is stored by `vnstock keys set <source>` in Windows Credential Manager, never here. Data is for the key
+    holder's own use: it is not redistributed (docs/THIRD_PARTY.md)."""
+    source: Literal["fhsc"] | None = None        # None: no statements are fetched and the "Tài chính" tab says so
+    max_symbols: int = Field(default=50, ge=1, le=500)       # names of interest fetched per run (about 75 s each)
+    refetch_days: int = Field(default=7, ge=1, le=90)        # a name fetched more recently than this is skipped
+    key_warn_days: int = Field(default=5, ge=0, le=30)       # remind this many days before the source retires the key
+
+
 class Backup(_Strict):
     """Where verified copies of app_state.sqlite and scanner.sqlite go. Pick a folder on ANOTHER drive or a synced folder:
     a copy on the same drive does not survive losing the disk. null = data/backups (same drive, and the status says so)."""
@@ -106,6 +129,8 @@ class Settings(BaseSettings):
     sell_rules: SellRules = SellRules()
     sizing: Sizing = Sizing()
     backup: Backup = Backup()
+    analysis: Analysis = Analysis()
+    fundamentals: Fundamentals = Fundamentals()
 
     @classmethod
     def settings_customise_sources(cls, settings_cls, init_settings: PydanticBaseSettingsSource,
@@ -126,6 +151,10 @@ class Settings(BaseSettings):
     @property
     def app_state_db(self) -> Path:    # written only by the UI, through one commands module
         return self.resolved_data_dir() / "app_state.sqlite"
+
+    @property
+    def fundamentals_db(self) -> Path:  # written only by scripts/fundamentals/fetch.py (vnstock environment)
+        return self.resolved_data_dir() / "fundamentals.sqlite"
 
 
 def _find_secret_keys(node, path="") -> list[str]:
