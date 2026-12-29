@@ -97,23 +97,6 @@ def render_plan(plan: dict, status: str | None = None, *, full: bool = True) -> 
     return "\n".join(L)
 
 
-def render_build(result) -> str:
-    L = []
-    if result.stale:
-        L.append("!! STALE_INPUT - PREVIEW ONLY, NOTHING SAVED: " + "; ".join(result.stale_reasons) + ".")
-        L.append("   These setups describe an old ranking. Do not treat them as the next session's plan.")
-        L.append("")
-    L.append(f"Baseline scan for signal session {result.signal_session}: {result.candidates_in_file} ranked names in the file, "
-             f"{len(result.plans)} pass the rule (percentile and trend; best score first, not a pick list).")
-    for n in result.notes:
-        L.append(n)
-    for p in result.plans:
-        L += ["", render_plan(p, result.saved.get(p["ticker"]))]
-    if result.plans:
-        L += ["", "Assumptions behind the sizes:"] + [f"  - {x}" for x in result.plans[0]["sizing"]["assumptions"]]
-    return "\n".join(L)
-
-
 def render_list(rows: list[tuple[dict, str]]) -> str:
     if not rows:
         return "No buy plans saved."

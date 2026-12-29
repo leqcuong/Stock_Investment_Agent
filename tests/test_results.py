@@ -19,7 +19,7 @@ from urllib.parse import urlencode
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_snapshot import NOW, make_crawl  # noqa: E402
+from test_snapshot import NOW, clean_env, make_crawl  # noqa: E402
 
 from ai_stock_scanner import cli  # noqa: E402
 from ai_stock_scanner.alerts import run as rn  # noqa: E402
@@ -214,6 +214,7 @@ class Running(unittest.TestCase):
 
 class Session(unittest.TestCase):
     def setUp(self):
+        clean_env(self)
         self.s = Settings(data_dir=Path(tempfile.mkdtemp()), vnstock={"source": "tcbs"})
         self.now = dt.datetime(2026, 12, 25, 9, 0, tzinfo=dt.timezone.utc)
 

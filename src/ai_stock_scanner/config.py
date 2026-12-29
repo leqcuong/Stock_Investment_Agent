@@ -80,13 +80,12 @@ class Sizing(_Strict):
     stop_max_pct: float = Field(default=0.12, gt=0, lt=1)
     reference_equities_vnd: list[int] = Field(default_factory=lambda: [100_000_000, 500_000_000, 2_000_000_000])
     max_candidates: int = Field(default=5, ge=1, le=20)
-    min_percentile: float = Field(default=90.0, ge=0, le=100)
 
 
 class Analysis(_Strict):
-    """The daily snapshot and board (spec v2 6.2). EXPERIMENTAL thresholds (D4), always shown as such. The R06 baseline
-    values (percentile 90, close above SMA20, 10 bn VND liquidity) are a frozen registration and stay constants in
-    analysis/features.py; the ATR band of criterion C4 is the default-stop range of `sizing` (stop_min_pct..stop_max_pct)."""
+    """The daily snapshot and board (spec v2 6.2). EXPERIMENTAL thresholds (D4), always shown as such. What
+    selects a stock (liquidity, percentile, risk rules, market gate) is not a setting: it belongs to the method version in
+    analysis/features.py and analysis/factors.py, which the backtest judges; the ATR band of criterion C4 is the default-stop range of `sizing` (stop_min_pct..stop_max_pct)."""
     breadth_min: float = Field(default=0.5, gt=0, lt=1)          # share of eligible names above SMA20 for "wide" breadth
     sector_min_names: int = Field(default=5, ge=1)                # fewer eligible names: the sector median is not shown
     min_ranked: int = Field(default=30, ge=2)                     # fewer eligible names: no RS20 percentile at all
@@ -100,7 +99,7 @@ class Fundamentals(_Strict):
     Open API key is stored by `vnstock keys set <source>` in Windows Credential Manager, never here. Data is for the key
     holder's own use: it is not redistributed (docs/THIRD_PARTY.md)."""
     source: Literal["fhsc"] | None = None        # None: no statements are fetched and the "Tài chính" tab says so
-    max_symbols: int = Field(default=50, ge=1, le=500)       # names of interest fetched per run (about 75 s each)
+    max_symbols: int = Field(default=100, ge=1, le=500)      # names fetched per run (about 75 s each; the weekly task stops at 3 h)
     refetch_days: int = Field(default=7, ge=1, le=90)        # a name fetched more recently than this is skipped
     key_warn_days: int = Field(default=5, ge=0, le=30)       # remind this many days before the source retires the key
 
@@ -115,7 +114,7 @@ class Backup(_Strict):
 
 
 class Alerts(_Strict):
-    channel: Literal["inbox"] = "inbox"                    # no external channel until the owner picks one
+    channel: Literal["inbox"] = "inbox"                    # always on; phone channels live in channel_log (alerts/dispatch.py)
 
 
 class Settings(BaseSettings):

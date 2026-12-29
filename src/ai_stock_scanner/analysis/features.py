@@ -4,9 +4,9 @@ Prices are the vendor's adjusted prices in thousand VND; turnover is close x 1,0
 value uses bars up to and including the as-of session only. A value that cannot be computed is None, with a reason
 code in `missing`; nothing is interpolated.
 
-The RS20 eligibility rules and the percentile copy scripts/scan/rs20_scan.py (R06 `R06-RS20-SMA20-v1`, a frozen
-baseline, so its values are constants here and not settings): criterion C2 and the baseline scan rank the same names
-the same way. tests/test_rs20_scan.py checks that they agree.
+The eligibility rules, RS20 and the percentile are those of the frozen baseline R06 `R06-RS20-SMA20-v1`, so their values are
+constants here and not settings. The research script scripts/scan/rs20_scan.py ranks the same names the same way;
+tests/test_rs20_scan.py checks that they agree. How names are scored and chosen is in analysis/factors.py.
 """
 from __future__ import annotations
 
@@ -20,7 +20,6 @@ from ai_stock_scanner.market.rules import BAND, closed_at_ceiling, closed_at_flo
 PRICE_UNIT = 1000                   # vendor bars are in thousand VND
 RS_SESSIONS = 21                    # closes needed for r20 (R06)
 MIN_TURNOVER_VND = 10_000_000_000   # R06 liquidity gate: median of the last 20 sessions
-PERCENTILE_MIN = 90.0               # R06
 JUMP_TOLERANCE = 0.02               # data-integrity gate of rs20_scan: |1-day move| > band + this => not ranked
 ORDINARY_TICKER = re.compile(r"^[A-Z0-9]{3}$")   # excludes ETF, covered-warrant and fund codes (as rs20_scan)
 ATR_PERIOD = 14
@@ -124,6 +123,12 @@ def percentiles(scores: dict[str, float]) -> dict[str, float]:
 
 
 # ------------------------------------------------------------------------------------------------ RS20 eligibility
+def venue_sessions(dates: Sequence[str], closed: set[str] | frozenset = frozenset(), n: int = RS_SESSIONS) -> list[str]:
+    """The last `n` index sessions the venue took part in. A day without a single trade on the whole venue (HNX, 24 and
+    25/12/2026) is not a gap in each of its stocks. The newest session always counts: nobody is ranked on old prices."""
+    return [d for d in dates[:-1] if d not in closed][-(n - 1):] + list(dates[-1:])
+
+
 def rs_eligibility(days: Sequence[Day], dates: Sequence[str], exchange: str) -> tuple[str | None, float | None]:
     """(reason the name is not ranked, or None; its 20-session return). `dates` are the last 21 index sessions."""
     want = set(dates)
@@ -172,6 +177,9 @@ def stock_features(days: Sequence[Day], exchange: str | None) -> tuple[dict, dic
         m[f"ret_{n}"] = _r(change(closes, n))
         if m[f"ret_{n}"] is None:
             missing[f"ret_{n}"] = "INSUFFICIENT_HISTORY"
+    m["ret_120_20"] = _r(change(closes[:-20], 100))                    # medium-term momentum: from 120 to 20 sessions ago
+    if m["ret_120_20"] is None:
+        missing["ret_120_20"] = "INSUFFICIENT_HISTORY"
     prev_s20 = sma(closes[:-1], 20)
     s20 = sma(closes, 20)
     m["crossed_below_sma20"] = (None if prev_s20 is None or s20 is None or prev is None

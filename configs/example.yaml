@@ -8,7 +8,7 @@ account:
   debt_vnd: null         # 0 = no margin debt; null = unknown (sizing cannot be assessed)
   as_of: null            # YYYY-MM-DD the figures were read; missing or older than 3 days = stale
 alerts:
-  channel: inbox         # local inbox and daily digest; no external channel is configured
+  channel: inbox         # the local inbox is always on; phone channels: `ai-scanner alerts setup telegram` (or zalo)
 vnstock:
   python: null           # null: ~/.venv/Scripts/python.exe (the separate vnstock environment, run as a subprocess)
   source: null           # vnstock 6 data source: dnse | fhsc | ssi | tcbs. Store its key yourself first:
@@ -29,7 +29,6 @@ sizing:                  # buy-plan size limits (R10 4.1). Fee and tax rates are
   fee_buy_rate: 0.0015
   fee_sell_rate: 0.0015
   tax_rate: 0.001        # sale tax; the rate is not verified against current law
-  min_percentile: 90
   max_candidates: 5
   stop_atr_multiple: 2.0 # EXPERIMENTAL default stop: entry - m x ATR%, clipped to 3-12%
 backup:                  # verified copies of app_state.sqlite and scanner.sqlite (the price cache is not copied)
@@ -43,10 +42,10 @@ analysis:                # daily snapshot and board: EXPERIMENTAL thresholds (th
   min_ranked: 30         # fewer eligible names: no RS20 percentile is given
   near_stop_pct: 0.03    # a held stock closing within 3% above its stop is pointed out
   coverage_min: 0.8      # share of liquid names with a price on the session; below it the scan makes no buy plans
-  near_pct_band: 10      # "near" (Gần đạt): above SMA20 with RS20 percentile within this many points below 90, or the reverse
+  near_pct_band: 10      # "near" (Gần đạt): above SMA20 with a score percentile within this many points below 90, or exactly one other condition short
 
 fundamentals:            # quarterly financial statements via vnstock (spec v3 S11b); `ai-scanner fundamentals` fetches them
   source: null           # fhsc to fetch; store its Open API key with `vnstock keys set fhsc` (never in this file)
-  max_symbols: 50        # names of interest per run: held, watched, open plans, then candidates/near (about 75 s each)
+  max_symbols: 100       # names per run: held, open plans, watched, candidates/near, then the other ranked ones (about 75 s each)
   refetch_days: 7        # a name fetched more recently than this is skipped
   key_warn_days: 5       # remind this many days before the source retires its key (FHSC keys last 30 days)

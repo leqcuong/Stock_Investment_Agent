@@ -13,11 +13,12 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from ai_stock_scanner.config import Settings  # noqa: E402
+from ai_stock_scanner.holdings import commands as hc  # noqa: E402
 from ai_stock_scanner.ingest import calendar_sync as cal  # noqa: E402
 from ai_stock_scanner.ingest import refresh as rf  # noqa: E402
 from ai_stock_scanner.ingest import sessions as ss  # noqa: E402
 from ai_stock_scanner.storage.db import connect, init_database  # noqa: E402
-from ai_stock_scanner.storage.schema import SCANNER_MIGRATIONS  # noqa: E402
+from ai_stock_scanner.storage.schema import APP_STATE_MIGRATIONS, SCANNER_MIGRATIONS  # noqa: E402
 
 VN = ss.VN_TZ
 D = dt.date
@@ -272,6 +273,28 @@ class TestRefreshRun(unittest.TestCase):
         rf.refresh(self.settings, now=at(2026, 12, 15), health=ok, crawl=self.crawl_to(D(2026, 12, 15)), full=True)
         self.assertEqual(self.calls, [None])
 
+    def test_the_default_scope_reads_liquid_and_owned_names_but_named_symbols_stay_quick(self):   # A-F17-a
+        days = list(weekdays(D(2026, 11, 2), D(2026, 12, 11)))
+        conn = sqlite3.connect(self.settings.crawl_db)
+        for sym, vol, tier, ds in (("LIQ", 200_000, 2, days), ("THN", 100_000, 2, days), ("DEL", 900_000, 4, days),
+                                   ("OLD", 900_000, 3, list(weekdays(D(2026, 8, 3), D(2026, 9, 11)))), ("NEW", 900_000, 2, days[-19:]),
+                                   ("E1VFVN30", 900_000, 1, days)):
+            conn.execute("INSERT INTO symbols(symbol,exchange,tier) VALUES(?,'HOSE',?)", (sym, tier))
+            conn.executemany("INSERT INTO daily_bars VALUES(?,?,'b',20,20,20,20,?,'t','x')", [(sym, d, vol) for d in ds])
+        conn.commit()
+        conn.close()
+        self.assertEqual(rf.liquid_symbols(self.settings), ["LIQ"])                 # 4 bn; THN trades 2 bn a day
+        self.assertEqual(rf.liquid_coverage(self.settings, "2026-12-11"), 1.0)
+        self.assertEqual(rf.liquid_coverage(self.settings, "2026-12-14"), 0.0)
+        app = init_database(self.settings.app_state_db, APP_STATE_MIGRATIONS, db_kind="app_state", data_mode="real")
+        hc.add_trade(app, ticker="THN", side="buy", trade_date="2026-12-01", quantity=100, price_vnd=20_000, allow_unknown_ticker=True)
+        app.close()
+        ok = lambda s: rf.Health(True)  # noqa: E731
+        rf.refresh(self.settings, now=self.NOW, health=ok, crawl=self.crawl_to(D(2026, 12, 14)))
+        self.assertEqual(self.calls[0], sorted([*ss.INDEX_SYMBOLS, "LIQ", "THN"]))
+        rf.refresh(self.settings, now=at(2026, 12, 15), health=ok, crawl=self.crawl_to(D(2026, 12, 15)), symbols=["AAA"])
+        self.assertEqual(self.calls[1], sorted([*ss.INDEX_SYMBOLS, "AAA"]))
+
     def test_error_code_is_extracted_without_keeping_raw_text(self):
         text = "Lỗi (VNSTOCK_AUTH_PROTOCOL): Máy chủ giấy phép trả về phản hồi không mong đợi\n  → pip install -U vnstock"
         self.assertEqual(rf.ERROR_CODE.search(text).group(1), "VNSTOCK_AUTH_PROTOCOL")
@@ -316,6 +339,15 @@ class TestRefreshRun(unittest.TestCase):
         self.addCleanup(c.close)
         self.assertEqual(c.execute("SELECT vintage_seq, supersedes_run_id FROM analysis_run WHERE status='completed' "
                                    "ORDER BY run_id").fetchall(), [(0, None), (1, first.run_id)])
+
+    def test_a_quick_refresh_does_not_stand_in_for_the_scheduled_one(self):                 # spec v6 A-F17-a
+        from unittest import mock
+        kw = dict(now=self.NOW, health=lambda s: rf.Health(True), crawl=self.crawl_to(D(2026, 12, 14)))
+        self.assertEqual(rf.refresh(self.settings, symbols=["FPT"], **kw).status, "completed")
+        with mock.patch.object(rf, "liquid_coverage", return_value=0.1):
+            self.assertEqual(rf.refresh(self.settings, **kw).status, "completed")
+        self.assertEqual(rf.refresh(self.settings, **kw).status, "already_completed")
+        self.assertEqual(len(self.calls), 2)
 
     def test_rebase_is_passed_to_the_crawler_only_when_asked(self):
         ok = lambda s: rf.Health(True)  # noqa: E731

@@ -20,12 +20,23 @@ class VnError(Exception):
         self.code = code
 
 
+CASH = ("cash_dividend", "2026-05-11 00:00:00+07:00", "2026-05-12 00:00:00+07:00", "2026-06-03 00:00:00+07:00", pd.NA,
+        float("nan"), 500.0, float("nan"), "Chia cổ tức bằng tiền")
+RIGHTS = ("rights_issue", "2025-12-08 00:00:00+07:00", "2025-12-09 00:00:00+07:00", pd.NaT, pd.NA, float("nan"), float("nan"),
+          float("nan"), "Quyền mua, tỷ lệ quyền/cổ phiếu: 5/1")
+
+
 class Fake:
     source = "fhsc"
 
     def __init__(self, values=None, errors=None):
-        self.values = values or {}
+        self.values, self.event_rows = values or {}, [CASH, RIGHTS]
         self.errors, self.calls = dict(errors or {}), []
+
+    def events(self, symbol):
+        if (symbol, "EVENTS") in self.errors:
+            raise self.errors[(symbol, "EVENTS")]
+        return self.event_rows, 1
 
     def read(self, symbol, statement):
         self.calls.append((symbol, statement))
@@ -74,6 +85,34 @@ class Fetch(unittest.TestCase):
         self.assertEqual(self.q("SELECT value FROM fin_line WHERE symbol='FPT' AND statement='IS' AND period='2026-Q3' ORDER BY fetch_id"),
                          [(100.0,), (105.0,)])                                     # both values, each with when it was seen
         self.assertEqual(self.q("SELECT status, planned FROM fin_run ORDER BY run_id"), [("completed", 2), ("completed", 1)])
+
+    def test_events_are_stored_as_a_list_and_again_only_when_it_changes(self):            # spec v6 F17.5
+        f = self.fetcher(Fake())
+        f.run(["FPT"])
+        f.run(["FPT"])
+        f.src.event_rows = [CASH]                                                          # the source corrected its list
+        f.run(["FPT"])
+        self.assertEqual(self.q("SELECT fetch_id, status, n_events, n_undated, set_fetch_id FROM event_fetch"),
+                         [(1, "done", 2, 1, None), (2, "done", 2, 1, 1), (3, "done", 1, 1, None)])
+        self.assertEqual(self.q("SELECT fetch_id, event_type, ex_date, payment_date, ratio, cash_per_share, title FROM corp_event "
+                                "ORDER BY fetch_id, seq"),
+                         [(1, "cash_dividend", "2026-05-11", "2026-06-03", None, 500.0, "Chia cổ tức bằng tiền"),
+                          (1, "rights_issue", "2025-12-08", None, None, None, "Quyền mua, tỷ lệ quyền/cổ phiếu: 5/1"),
+                          (3, "cash_dividend", "2026-05-11", "2026-06-03", None, 500.0, "Chia cổ tức bằng tiền")])
+        for sql in ("UPDATE corp_event SET ratio=1", "DELETE FROM corp_event", "UPDATE event_fetch SET status='failed'",
+                    "DELETE FROM event_fetch"):
+            with self.assertRaises(sqlite3.DatabaseError, msg=sql):
+                f.db.execute(sql)
+        f.close()
+
+    def test_failed_events_make_the_run_partial_and_a_refused_key_stops_it(self):
+        f = self.fetcher(Fake(errors={("FPT", "EVENTS"): VnError("NETWORK"), ("VCB", "EVENTS"): VnError("AUTH_KEY_EXPIRED")}))
+        self.assertEqual(f.run(["FPT"]), ff.EXIT_FAILED)
+        self.assertEqual(f.run(["VCB", "HPG"]), ff.EXIT_STOPPED)
+        f.close()
+        self.assertEqual(self.q("SELECT symbol, status, error_code FROM event_fetch"),
+                         [("FPT", "failed", "NETWORK"), ("VCB", "blocked", "AUTH_KEY_EXPIRED")])
+        self.assertNotIn(("HPG", "IS"), f.src.calls)
 
     def test_an_expired_key_stops_the_run(self):
         f = self.fetcher(Fake(errors={("VCB", "BS"): VnError("AUTH_KEY_EXPIRED")}))

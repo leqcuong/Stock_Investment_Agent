@@ -15,7 +15,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_snapshot import NOW, make_crawl  # noqa: E402
+from test_snapshot import NOW, clean_env, make_crawl  # noqa: E402
 
 from ai_stock_scanner import cli, scheduling  # noqa: E402
 from ai_stock_scanner.alerts import run as rn  # noqa: E402
@@ -67,6 +67,7 @@ def make_fund(path: Path, fetches=(), lines=(), running=None) -> None:
 
 class Scope(unittest.TestCase):
     def setUp(self):
+        clean_env(self)
         self.s = Settings(data_dir=Path(tempfile.mkdtemp()), fundamentals={"source": "fhsc", "max_symbols": 50})
         make_crawl(self.s.crawl_db)
         app = init_database(self.s.app_state_db, APP_STATE_MIGRATIONS, db_kind="app_state", data_mode="real")
@@ -82,8 +83,14 @@ class Scope(unittest.TestCase):
         self.assertEqual(got[0], "S05")                                       # held first
         self.assertNotIn("E1VFVN30", got)                                      # a fund code has no statements
         self.assertEqual(len(got), len(set(got)))
-        self.assertLess(got.index("S01"), got.index("S29"))                    # watched before near-only names
-        self.assertLessEqual({"S32", "S33", "S34", "S29", "S30", "S31"}, set(got))   # candidates and near names
+        self.assertLess(got.index("S01"), got.index("S30"))                    # watched before near-only names
+        self.assertLessEqual({"S32", "S33", "S34", "S30", "S31"}, set(got))   # candidates and near names
+
+    def test_the_other_ranked_names_follow_the_longest_unread_first(self):       # spec v6 F21: their numbers decide exclusions
+        make_fund(self.s.fundamentals_db, fetches=[("S10", st, "done", 9) for st in fu.STATEMENTS] + [("S11", st, "done", 20) for st in fu.STATEMENTS])
+        got = fu.interest(self.s, NOW)
+        self.assertLess(got.index("S34"), got.index("S12"))
+        self.assertEqual(got[-2:], ["S11", "S10"])
 
     def test_recent_names_are_skipped_unless_forced_and_the_cap_holds(self):
         make_fund(self.s.fundamentals_db, fetches=[("S05", st, "done", 2) for st in fu.STATEMENTS]
@@ -97,6 +104,19 @@ class Scope(unittest.TestCase):
         capped = self.s.model_copy(update={"fundamentals": self.s.fundamentals.model_copy(update={"max_symbols": 2})})
         self.assertEqual(len(fu.plan(capped, NOW)[0]), 2)
         self.assertEqual(fu.plan(self.s, NOW, symbols=["FPT", "VCB"]), (["FPT", "VCB"], 0))
+
+    def test_liquid_reads_every_name_that_was_ever_liquid_without_the_cap(self):          # spec v6 F17.4
+        c = sqlite3.connect(self.s.crawl_db)
+        c.execute("UPDATE symbols SET tier=2 WHERE symbol IN ('S01','S02','LOW','E1VFVN30')")
+        c.execute("UPDATE symbols SET tier=4 WHERE symbol='STL'")                          # delisted, but it was liquid
+        c.execute("UPDATE daily_bars SET volume=10 WHERE symbol='S02' AND d>='2026-06-01'")   # was liquid, no longer
+        c.commit()
+        c.close()
+        capped = self.s.model_copy(update={"fundamentals": self.s.fundamentals.model_copy(update={"max_symbols": 1})})
+        todo, _ = fu.plan(capped, NOW, liquid=True)
+        self.assertEqual((sorted(todo), todo[-1]), (["S01", "S02", "STL"], "S02"))
+        make_fund(self.s.fundamentals_db, fetches=[("S01", st, "done", 2) for st in fu.STATEMENTS])
+        self.assertEqual(fu.plan(capped, NOW, liquid=True), (["STL", "S02"], 1))           # a second night continues
 
     def test_run_results(self):
         calls = []
@@ -145,6 +165,9 @@ class Operations(unittest.TestCase):
         self.assertIn("<StartBoundary>2026-12-26T09:00:00</StartBoundary>", xml)          # the next Saturday
         self.assertIn("<DaysOfWeek><Saturday /></DaysOfWeek>", xml)
         self.assertIn("<Arguments>fundamentals</Arguments>", xml)
+        xml = scheduling.backtest_task_xml(Path("C:/x/ai-scanner.exe"), Path("C:/x"), first_day=dt.date(2026, 12, 25))   # spec v6 F21.1
+        self.assertIn("<StartBoundary>2026-12-26T11:00:00</StartBoundary>", xml)
+        self.assertIn("<Arguments>backtest run</Arguments>", xml)
         self.assertIn("<LogonType>InteractiveToken</LogonType>", xml)
         self.assertIn("<Arguments>run --auto --quiet</Arguments>", scheduling.task_xml(Path("a.exe"), Path("."), first_day=dt.date(2026, 12, 25)))
 
@@ -291,6 +314,19 @@ class Metrics(unittest.TestCase):
         self.assertEqual((m["M14"]["value"], m["M14"]["flags"]), (4100.0, ["SOURCE_ANNUAL"]))
         self.assertAlmostEqual(m["M15"]["value"], 82_000 / 4100)
         self.assertEqual(m["M17"]["reason"], "MISSING_LINE")
+
+    def test_a_blank_quarterly_eps_line_uses_the_annual_one(self):
+        # FHSC sends IS_BASIC_EARNINGS_PER_SHARE for companies but leaves every quarter blank
+        f, ln = company("AAA")
+        eps = "IS_BASIC_EARNINGS_PER_SHARE"
+        fs = load(statements((f, [x[:4] + (None,) if x[3] == eps else x for x in ln])), "AAA")
+        m = by_id(fa.metrics(fs, close_kvnd=82.0))
+        self.assertEqual((m["M14"]["value"], m["M14"]["flags"]), (4100.0, ["SOURCE_ANNUAL"]))
+        self.assertAlmostEqual(m["M15"]["value"], 82_000 / 4100)
+        # one blank quarter in the last four is a gap, not a source that never fills the line
+        fs = load(statements((f, [x[:4] + (None,) if x[3] == eps and x[2] == "2026-Q1" else x for x in ln])), "AAA")
+        m = by_id(fa.metrics(fs, close_kvnd=82.0))
+        self.assertEqual((m["M14"]["value"], m["M14"]["reason"]), (None, "INSUFFICIENT_QUARTERS"))
 
     def test_an_expired_key_keeps_the_old_numbers_with_their_date(self):                  # A-F5-d
         extra = ("INSERT INTO fin_fetch(run_id,symbol,statement,source,status,error_code,fetched_at) "

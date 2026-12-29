@@ -173,7 +173,8 @@ def _top(ctx: dict) -> str:
     items.append(f'<span>Thị trường: <b>{esc(c["state"])}</b> <small class="mut">(EXPERIMENTAL)</small></span>')
     scan = c["market"].get("scan")
     if scan:
-        items.append(f'<span>Quét: <b>{esc(SCAN_TEXT.get(scan["status"], scan["status"]))}</b></span>')
+        items.append(f'<span>Quét: <b>{esc(SCAN_TEXT.get(scan["status"], scan["status"]))}</b>'
+                     + (f' <small class="mut">({esc(scan["method"])})</small>' if scan.get("method") else "") + "</span>")
     items.append(f'<span>Giá: <b>{esc(cm.vn_date(c["asof"]))}</b> <span class="{"ok" if fresh else "no"}">'
                  f'{"mới" if fresh else "CŨ"}</span></span>')
     items.append(f'<span class="mut">Ảnh chụp phiên {esc(cm.vn_date(c["session"]))}, lần {esc(c["vintage"])}</span>')
@@ -204,6 +205,18 @@ def _banners(ctx: dict) -> str:
                    + (f"đã hết hạn ngày {esc(cm.vn_date(key['due_on']))}: không lấy được báo cáo tài chính mới. "
                       if key["state"] == "DUE" else f"còn {esc(key['days_left'])} ngày (hết hạn {esc(cm.vn_date(key['due_on']))}). ")
                    + f"Tạo khóa mới trên trang {esc(src.upper())} rồi lưu bằng <code>vnstock keys set {esc(src)}</code> trong terminal của bạn.</div>")
+    for o in ctx.get("channels") or []:
+        if o["on"] and o["blocked"]:
+            out.append(f'<div class="card banner bad" role="alert"><b>Kênh {esc(o["title"])} đã bị ngắt</b> vì token hoặc cuộc trò chuyện không '
+                       f'đúng: điện thoại không nhận được cảnh báo. Thiết lập lại: <code>ai-scanner alerts setup {esc(o["channel"])}</code>.</div>')
+        elif o["on"] and o["unsent_high"]:
+            out.append(f'<div class="card banner bad" role="alert"><b>{esc(o["unsent_high"])} cảnh báo quan trọng chưa gửi được qua '
+                       f'{esc(o["title"])}.</b> Xem tại Hộp thư trên máy.</div>')
+    mt = ctx.get("method")
+    if mt and mt["state"] == "DECAY":
+        out.append('<div class="card banner bad" role="alert"><b>Phương pháp lọc: SUY GIẢM.</b> Theo backtest tới phiên '
+                   f'{esc(cm.vn_date(mt["data_to"]))}, cách chọn mã đang kém hơn mức trung bình của nhóm đủ điều kiện hoặc sụt giảm quá mức. '
+                   'Công cụ không tự đổi tham số. <a href="/backtest">Xem Kiểm nghiệm</a>.</div>')
     here = url(ctx["group"], ctx.get("ticker"), ctx.get("sort"), ctx.get("desc"), ctx.get("exch"), ctx.get("sector"))
     for n in ctx.get("rebased") or []:
         out.append(f'<div class="card banner"><b>{esc(n["ticker"])}</b>: lịch sử giá được điều chỉnh ngày {esc(cm.vn_date(n["rebase_date"]))} '
@@ -223,9 +236,12 @@ def _banners(ctx: dict) -> str:
     if sc.get("status") == "PARTIAL_RANKING":
         out.append(f'<div class="card banner"><b>Xếp hạng một phần (PARTIAL_RANKING).</b> Chỉ {esc(sc["covered"])}/{esc(sc["liquid"])} '
                    f'mã thanh khoản có giá phiên {esc(cm.vn_date(sc["asof"]))} ({esc(cm.pct(sc["coverage"], 0, False))}, cần '
-                   f'{esc(cm.pct(sc["coverage_min"], 0, False))}). Phân vị RS20 tính trên phần còn lại; không lập kế hoạch mua.</div>')
+                   f'{esc(cm.pct(sc["coverage_min"], 0, False))}). Điểm và phân vị tính trên phần còn lại; không lập kế hoạch mua.</div>')
+    elif sc.get("status") == "OK" and sc.get("weak_market"):
+        out.append(f'<div class="card banner"><b>Cảnh báo: thị trường yếu hoặc chưa rõ trạng thái ({esc(c["state"])}).</b> Kế hoạch mua vẫn được lập '
+                   "để bạn tự cân nhắc; công cụ không chặn, vì backtest cho thấy việc đứng ngoài những phiên này không cải thiện lợi nhuận trung bình.</div>")
     elif sc.get("status") == "INSUFFICIENT_CROSS_SECTION":
-        out.append(f'<div class="card banner">Chỉ {esc(sc["eligible"])} mã đủ điều kiện: chưa đủ để xếp hạng RS20, '
+        out.append(f'<div class="card banner">Chỉ {esc(sc["eligible"])} mã đủ điều kiện: chưa đủ để xếp hạng, '
                    "nên không có Ứng viên, Gần đạt hay kế hoạch mua.</div>")
     return "".join(out)
 
@@ -316,7 +332,7 @@ def _list(ctx: dict) -> str:
         m = r["metrics"]
         sel = ' class="sel"' if r["symbol"] == ctx.get("ticker") else ""
         cells = [f'<td><a href="{esc(url(g, r["symbol"], s, d, x, i, ctx.get("tab")))}"><b>{esc(r["symbol"])}</b></a></td>']
-        for _, _, metric, _ in COLUMNS[1:8]:
+        for _, _, metric, _ in COLUMNS[1:-2]:                    # all but the ticker, the x/7 count and the comment
             klass = " ".join(x for x in ("" if metric == "exchange" else "n", _price_class(m) if metric in ("close", "chg_1d") else "") if x)
             cells.append(f'<td class="{klass}">{esc(_cell(m, metric))}</td>')
         cells.append(f'<td class="n">{esc(cm.met(r["criteria"]))}</td>')
@@ -329,10 +345,14 @@ def _list(ctx: dict) -> str:
     title = f"{GROUP_NAMES[g]} · {sector_name(i)}" if i else GROUP_NAMES[g]
     note = ""
     if g == "candidate":
-        note = (f'<p class="small mut">Đạt C1 và C2 (cơ sở R06). Kế hoạch mua chỉ lập cho {esc(ctx.get("max_plans"))} mã điểm RS20 '
-                "cao nhất, khi xếp hạng đủ độ phủ và giá mới. Đây là quan sát, không phải khuyến nghị.</p>")
+        sc = ctx["context"]["market"].get("scan") or {}
+        n = sc.get("no_statements")
+        note = (f'<p class="small mut">Đạt C1 và C2. Kế hoạch mua chỉ lập cho {esc(sc.get("max_plans", "—"))} mã RS20 '
+                "cao nhất, khi xếp hạng đủ độ phủ và giá mới. "
+                + (f"{esc(n)} mã được xếp hạng chưa có báo cáo tài chính nên chưa kiểm được lỗ. " if n else "")
+                + "Đây là quan sát, không phải khuyến nghị.</p>")
     elif g == "near":
-        note = '<p class="small mut">Thiếu đúng một trong C1, C2 và ở sát ngưỡng. Chỉ để quan sát, không lập kế hoạch.</p>'
+        note = '<p class="small mut">Thiếu đúng một trong C1 và C2 (sát ngưỡng). Chỉ để quan sát, không lập kế hoạch.</p>'
     elif i:
         note = f'<p class="small"><a href="{esc(url("sector"))}">← Mọi ngành</a></p>'
     return (f'<h2>{esc(title)} ({len(ctx["rows"])})</h2>{note}<div class="filters small">{"".join(filt)}</div>'
@@ -425,7 +445,7 @@ def _overview(row: dict, fin: dict | None = None) -> str:
                  ("GTGD20 trung vị", cm.bn(m["turnover20_vnd"]) if m.get("turnover20_vnd") else "—", ""),
                  ("Vị trí trong biên 52 tuần", cm.pct(pos, 0, False) if pos is not None else "—", ""),
                  ("Số phiên có giá", str(m.get("sessions") or 0), "")] + val)
-            + '<p class="small mut">Số liệu kỹ thuật của ngày dữ liệu, giá đã điều chỉnh. Mô tả, không phải điểm xếp hạng.</p>')
+            + '<p class="small mut">Số liệu kỹ thuật của ngày dữ liệu, giá đã điều chỉnh. Chỉ RS20 được dùng để xếp hạng.</p>')
 
 
 def _commentary(row: dict) -> str:
@@ -438,7 +458,7 @@ def _commentary(row: dict) -> str:
                    f'{"ĐẠT" if x["ok"] is True else "KHÔNG" if x["ok"] is False else "chưa xác định"}</td><td>{esc(x["label"])}</td></tr>'
                    for x in row["criteria"])
     return (f'<div class="cols"><div class="card">{"".join(blocks) or "<p class=mut>Không có nhận xét.</p>"}</div>'
-            f'<div class="card"><h3>Bảng 7 tiêu chí: {esc(cm.met(row["criteria"]))} '
+            f'<div class="card"><h3>Bảng {len(row["criteria"])} tiêu chí: {esc(cm.met(row["criteria"]))} '
             f'<small class="mut">(mô tả, không phải điểm xếp hạng)</small></h3><table>{crit}</table></div></div>')
 
 
@@ -497,7 +517,7 @@ def _financials(ctx: dict) -> str:
             f'<table><tr><th>Kỳ</th><th>{esc(rev)}</th><th>LN cổ đông mẹ</th></tr>{qrows}</table></div>'
             f'<div class="card"><table><tr><th></th><th>Chỉ số</th><th>Giá trị</th><th>Kỳ</th><th>Ghi chú</th></tr>{mrows}</table>'
             '<p class="small mut">P/E và P/B chỉ tính tại ngày giá gần nhất. Số thiếu hiện "—" kèm lý do, không bao giờ là 0. '
-            "Mô tả, không dùng để xếp hạng hay lập kế hoạch. Dữ liệu của nguồn chỉ dùng cho chủ khóa, không phân phối lại.</p></div>")
+            "Bộ lọc chỉ dùng lợi nhuận 4 quý, vốn chủ, định giá và 7 tín hiệu chất lượng, tính từ ngày số liệu được coi là công khai; các chỉ số còn lại để tham khảo. Dữ liệu của nguồn chỉ dùng cho chủ khóa, không phân phối lại.</p></div>")
 
 
 def _detail(ctx: dict) -> str:
@@ -533,7 +553,7 @@ def _detail(ctx: dict) -> str:
 
 def page(ctx: dict) -> str:
     """The board's body. ctx: context (latest snapshot or None), counts, group, rows, sort, desc, exch, sector, ticker, row,
-    tab, expected (session date), behind, watch (set), token, plan_key, max_plans, sector_min_names, session, key, rebased."""
+    tab, expected (session date), behind, watch (set), token, plan_key, sector_min_names, session, key, rebased."""
     if ctx["context"] is None:
         return ('<div class="card banner">Chưa có ảnh chụp thị trường. Chạy <code>ai-scanner refresh</code> rồi '
                 '<code>ai-scanner run</code> để lập bảng.</div>')

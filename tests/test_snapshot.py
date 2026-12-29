@@ -7,6 +7,7 @@ import contextlib
 import datetime as dt
 import io
 import json
+import os
 import sqlite3
 import sys
 import tempfile
@@ -27,7 +28,14 @@ END = dt.date(2026, 12, 11)                       # a Friday
 SESSION = END.isoformat()
 NOW = dt.datetime(2026, 12, 11, 16, 0, tzinfo=VN_TZ)
 T = {"near_stop_pct": 0.03, "atr_lo": 0.03, "atr_hi": 0.12, "min_turnover_vnd": 10e9, "min_ranked": 30, "pct_min": 90.0,
-     "breadth_min": 0.5, "sector_min_names": 5, "coverage_min": 0.8, "near_pct_band": 10}
+     "breadth_min": 0.5, "sector_min_names": 5, "coverage_min": 0.8, "near_pct_band": 10, "max_candidates": 5}
+
+
+def clean_env(case):
+    """Settings of this test come from its own arguments: an AIS_* variable set on this machine would win over them."""
+    p = mock.patch.dict(os.environ, {k: v for k, v in os.environ.items() if not k.upper().startswith("AIS_")}, clear=True)
+    p.start()
+    case.addCleanup(p.stop)
 
 
 def weekdays(end, n):
@@ -40,12 +48,13 @@ def weekdays(end, n):
 
 
 def icb(i):
-    return "8300" if i < 20 else "2700" if i < 27 else "3500" if i < 30 else None
+    return "8300" if i < 20 else "2700" if i < 27 else "3500" if i < 30 else "8600"
 
 
 def make_crawl(path, n=230, rebased=("S03",)):
     """VNINDEX rising; S00..S34 trend from -0.48%/day to +0.88%/day (S12 flat); LOW thin, GAP jumps, STL stopped 3
-    sessions ago, NEW listed 30 sessions ago (flat), E1VFVN30 is a fund code. Sectors: 20 / 7 / 3 / 5 unclassified."""
+    sessions ago, NEW listed 30 sessions ago (flat), E1VFVN30 is a fund code. Sectors: 20 / 7 / 3 / 5 and one
+    unclassified. Daily ranges are wide enough that no trend is "extended" (exclusion X5)."""
     c = sqlite3.connect(path)
     c.executescript(
         "CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT); INSERT INTO meta VALUES('daily_batch','b1');"
@@ -62,7 +71,7 @@ def make_crawl(path, n=230, rebased=("S03",)):
         prev = closes[0]
         for d, x in zip(ds[-len(closes):], closes):
             c.execute("INSERT INTO daily_bars VALUES(?,?,?,?,?,?,?,?,?,?)",
-                      (sym, d, batch, prev, max(prev, x) * 1.004, min(prev, x) * 0.996, x, vol, "t", "x"))
+                      (sym, d, batch, prev, max(prev, x) * 1.012, min(prev, x) * 0.988, x, vol, "t", "x"))
             prev = x
     put("VNINDEX", "INDEX", [1000 * 1.001 ** k for k in range(n)])
     for i in range(35):
@@ -115,7 +124,8 @@ class Build(unittest.TestCase):
         self.assertEqual(snap.market["breadth"], round(22 / 36, 4))
         sec = {r["icb"]: r for r in snap.market["sectors"]}
         self.assertEqual({k: (v["names"], v["status"]) for k, v in sec.items()},
-                         {"8300": (20, "OK"), "2700": (7, "OK"), "3500": (3, "TOO_FEW_NAMES"), "UNCLASSIFIED": (6, "UNCLASSIFIED")})
+                         {"8300": (20, "OK"), "2700": (7, "OK"), "3500": (3, "TOO_FEW_NAMES"), "8600": (5, "OK"),
+                          "UNCLASSIFIED": (1, "UNCLASSIFIED")})
         self.assertEqual(sum(r["names"] for r in snap.market["sectors"]), snap.counts["eligible"])      # A-F4-b
         self.assertEqual(snap.market["strip"][0]["symbol"], "VNINDEX")
 

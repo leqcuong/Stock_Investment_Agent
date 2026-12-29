@@ -8,9 +8,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from ai_stock_scanner.analysis import commentary as cm  # noqa: E402
+from ai_stock_scanner.analysis import factors  # noqa: E402
 
 EXP = "2026-12-24"
 T = {"near_stop_pct": 0.03, "atr_lo": 0.03, "atr_hi": 0.12, "min_turnover_vnd": 10e9, "min_ranked": 30, "pct_min": 90.0}
+SCORED = dict(score=88.0, score_pct=95.0, risks=[], flags=[])
 # A stock about which no template has anything to say: every value sits on a boundary or is unknown.
 BASE = dict(d=EXP, sessions=250, close=10.0, prev_close=10.0, chg_1d=0.0, sma_20=10.0, sma_50=10.0, sma_200=10.0,
             dist_sma_20=0.0, dist_sma_50=0.0, dist_sma_200=0.0, ret_5=0.0, ret_20=0.0, ret_60=None, rsi14=50.0,
@@ -35,6 +37,8 @@ CASES = {
     "R07": ctx({"at_ceiling": True}),
     "R08": ctx({"ret_5": -0.12}),
     "R09": ctx(mk={"state": "WEAKER", "breadth": 0.3, "vnindex_above_sma50": False}),
+    "R10": ctx({"risks": ["X1_LOSS", "X3_VOLATILE", "X4_CEILING"], "flags": []}),
+    "D05": ctx({"risks": [], "flags": ["FIN_UNKNOWN"]}),
     "T01": ctx({"close": 11.0, "sma_20": 10.5, "dist_sma_20": 0.048}),
     "T03": ctx({"close": 11.0, "dist_sma_20": 0.1}),
     "T08": ctx({"close": 11.0, "sma_50": None, "dist_sma_20": 0.1}),
@@ -62,7 +66,7 @@ CASES = {
     "L02": ctx({"turnover20_vnd": 120e9}),
     "P01": ctx(h=HOLD),
     "P02": ctx(p=PLAN),
-    "P03": ctx({"exchange": "UPCOM", "close": 11.0, "rs20_pct": 95.0}),
+    "P03": ctx({"exchange": "UPCOM", "close": 11.0, **SCORED}),
     "W01": ctx(w={"state": "ENTRY_SETUP", "reasons": ["SETUP"]}),
     "W02": ctx(w={"state": "WEAKENING", "reasons": ["WAS_SETUP"]}),
     "W03": ctx(w={"state": "WAIT", "reasons": ["MISSING_C2"]}),
@@ -141,10 +145,16 @@ class Checklist(unittest.TestCase):
         self.assertEqual(cm.met(crit), "2/7")
 
     def test_all_met(self):
-        c = ctx({"close": 11.0, "rs20": 0.1, "rs20_pct": 95.0, "turnover20_vnd": 20e9, "atr14_pct": 0.04},
+        c = ctx({"close": 11.0, "turnover20_vnd": 20e9, "atr14_pct": 0.04, **SCORED},
                 mk={"state": "MIXED"})
         self.assertEqual(cm.met(cm.checklist(c)), "7/7")
         self.assertIs(cm.checklist(ctx(mk={"state": "WEAKER"}))[6]["ok"], False)
+
+    def test_a_broken_risk_rule_is_a_note_only(self):                          # ADR-014
+        text = cm.comments(CASES["R10"])[0]["text"]
+        self.assertEqual(text, "Rủi ro cần xem (không dùng để loại mã): lợi nhuận cổ đông mẹ 4 quý gần nhất không dương; "
+                               "ATR14 vượt 12% mỗi phiên.")
+        self.assertEqual(set(cm.RISK_TEXT) | {"X4_CEILING"}, set(factors.EXCLUSIONS))
 
 
 class Formats(unittest.TestCase):

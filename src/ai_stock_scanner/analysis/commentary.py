@@ -11,6 +11,8 @@ from __future__ import annotations
 
 from typing import Callable, NamedTuple
 
+from ai_stock_scanner.analysis import factors
+
 BLOCKS = (("risk", "Rủi ro"), ("trend", "Xu hướng"), ("strength", "Sức mạnh tương đối"),
           ("volatility", "Biến động và thanh khoản"), ("position", "Kế hoạch / Vị thế"), ("data", "Dữ liệu"))
 BLOCK_ORDER = {b: i for i, (b, _) in enumerate(BLOCKS)}
@@ -20,6 +22,9 @@ DISCLAIMER = ("Chỉ để phân tích, dựa trên giá đã điều chỉnh c�
 NOT_RANKED_TEXT = {"MISSING_SESSIONS": "thiếu phiên trong 21 phiên gần nhất", "INCOHERENT_OHLC": "giá mở/cao/thấp/đóng không nhất quán",
                    "JUMP_BEYOND_BAND": "có phiên biến động vượt biên độ", "NO_TRADE_ON_ASOF": "không có giao dịch phiên gần nhất",
                    "BELOW_LIQUIDITY_GATE": "thanh khoản dưới ngưỡng", "NOT_IN_UNIVERSE": "không thuộc nhóm cổ phiếu thường"}
+RISK_TEXT = {"X1_LOSS": "lợi nhuận cổ đông mẹ 4 quý gần nhất không dương", "X2_NEG_EQUITY": "vốn chủ sở hữu không dương",
+             "X3_VOLATILE": f"ATR14 vượt {factors.MAX_ATR_PCT:.0%} mỗi phiên",
+             "X5_EXTENDED": f"giá cao hơn SMA20 quá {factors.MAX_ATR_ABOVE_SMA20:.0f} lần ATR14"}      # X4_CEILING has its own sentence, R07
 
 
 # ------------------------------------------------------------------------------------------------ number formats (vi-VN)
@@ -68,9 +73,9 @@ def _has(c: Ctx, *keys) -> bool:
 
 
 def _candidate(c: Ctx) -> bool:
-    """Meets the R06 baseline (C1 and C2): the scan's "Ứng viên" group."""
+    """Meets C1 and C2: the scan's "Ứng viên" group."""
     m = c.m
-    return _has(c, "close", "sma_20", "rs20_pct") and m["close"] > m["sma_20"] and m["rs20_pct"] >= c.t["pct_min"]
+    return (_has(c, "close", "sma_20", "score_pct") and m["close"] > m["sma_20"] and m["score_pct"] >= c.t["pct_min"])
 
 
 def _stop(c: Ctx):
@@ -113,6 +118,8 @@ TEMPLATES: tuple[Template, ...] = (
              lambda c: f"Giảm {pct(-c.m['ret_5'], sign=False)} trong 5 phiên."),
     Template("R09", "risk", lambda c: c.mk.get("state") == "WEAKER",
              lambda c: f"Bối cảnh thị trường WEAKER: VNINDEX dưới SMA50 và chỉ {_breadth(c)} mã đủ điều kiện đóng cửa trên SMA20."),
+    Template("R10", "risk", lambda c: any(x in RISK_TEXT for x in _v(c, "risks") or ()),
+             lambda c: "Rủi ro cần xem (không dùng để loại mã): " + "; ".join(RISK_TEXT[x] for x in c.m["risks"] if x in RISK_TEXT) + "."),
     # ---- trend
     Template("T01", "trend", lambda c: _has(c, "close", "sma_20", "sma_50") and c.m["close"] > c.m["sma_20"] > c.m["sma_50"],
              lambda c: f"Giá {_close(c)} trên SMA20 ({pct(c.m['dist_sma_20'])}) và SMA20 trên SMA50: xu hướng ngắn hạn đi lên."),
@@ -206,6 +213,8 @@ TEMPLATES: tuple[Template, ...] = (
              lambda c: f"Chỉ có {c.m['sessions']} phiên dữ liệu: nhiều chỉ báo chưa tính được."),
     Template("D04", "data", lambda c: _has(c, "close") and c.m.get("sessions", 0) >= 21 and not _has(c, "sma_200"),
              lambda c: f"Chưa đủ 200 phiên để tính SMA200 (có {c.m['sessions']} phiên)."),
+    Template("D05", "data", lambda c: "FIN_UNKNOWN" in (_v(c, "flags") or ()),
+             lambda c: "Chưa có báo cáo tài chính còn hiệu lực: chưa kiểm được lỗ và vốn chủ âm."),
 )
 CODES = tuple(t.code for t in TEMPLATES)
 
@@ -228,8 +237,8 @@ def checklist(c: Ctx) -> list[dict]:
     st = c.mk.get("state")
     return [
         {"id": "C1", "label": "Giá đóng cửa trên SMA20", "ok": cmp("close", "sma_20", lambda x, y: x > y)},
-        {"id": "C2", "label": f"RS20 phân vị từ {num(c.t['pct_min'], 0)} trở lên",
-         "ok": None if m.get("rs20_pct") is None else m["rs20_pct"] >= c.t["pct_min"]},
+        {"id": "C2", "label": f"RS20 từ phân vị {num(c.t['pct_min'], 0)} trở lên",
+         "ok": None if m.get("score_pct") is None else m["score_pct"] >= c.t["pct_min"]},
         {"id": "C3", "label": f"Thanh khoản đạt ngưỡng R06 ({bn(c.t['min_turnover_vnd'])})",
          "ok": None if m.get("turnover20_vnd") is None else m["turnover20_vnd"] >= c.t["min_turnover_vnd"]},
         {"id": "C4", "label": f"ATR14 trong khoảng {pct(c.t['atr_lo'], 0, False)}–{pct(c.t['atr_hi'], 0, False)} (EXPERIMENTAL)",
@@ -264,7 +273,7 @@ def render_text(row: dict, market: dict | None = None) -> str:
         lines = [x["text"] for x in row["comments"] if x["block"] == block]
         if lines:
             L += ["", title.upper()] + [f"  - {t}" for t in lines]
-    L += ["", f"BẢNG 7 TIÊU CHÍ  {met(row['criteria'])}  (mô tả, không phải điểm xếp hạng)"]
+    L += ["", f"BẢNG {len(row['criteria'])} TIÊU CHÍ  {met(row['criteria'])}  (mô tả, không phải điểm xếp hạng)"]
     for x in row["criteria"]:
         L.append(f"  {x['id']}  {'ĐẠT  ' if x['ok'] is True else 'KHÔNG' if x['ok'] is False else '  —  '}  {x['label']}")
     L += ["", DISCLAIMER]

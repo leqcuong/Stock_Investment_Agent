@@ -11,6 +11,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 from urllib.parse import urlencode
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
@@ -18,27 +19,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_snapshot import NOW, SESSION, T, make_crawl, weekdays  # noqa: E402
 
 from ai_stock_scanner.alerts import run as rn  # noqa: E402
+from ai_stock_scanner.analysis import factors  # noqa: E402
 from ai_stock_scanner.analysis import snapshot as sn  # noqa: E402
 from ai_stock_scanner.config import Settings  # noqa: E402
 from ai_stock_scanner.ingest.sessions import VN_TZ  # noqa: E402
-from ai_stock_scanner.plans import entry as en  # noqa: E402
 from ai_stock_scanner.storage.db import connect  # noqa: E402
 from ai_stock_scanner.ui import app as ui  # noqa: E402
 
 HOST = {"host": "127.0.0.1:8765"}
-
-
-def upx(path):
-    """UPX (UPCoM): two +15% days 19 sessions ago, then a slow fade. Top RS20, close below SMA20: misses only C1."""
-    c = sqlite3.connect(path)
-    c.execute("INSERT INTO symbols(symbol,exchange,organ_name,icb_code_lv2) VALUES('UPX','UPCOM','Cty UPX','8600')")
-    closes = [10.0] * 40 + [11.5, 13.2] + [13.2 - 0.06 * k for k in range(1, 19)]
-    prev = closes[0]
-    for d, x in zip(weekdays(dt.date.fromisoformat(SESSION), len(closes)), closes):
-        c.execute("INSERT INTO daily_bars VALUES('UPX',?,'b1',?,?,?,?,3000000,'t','x')", (d, prev, max(prev, x), min(prev, x), x))
-        prev = x
-    c.commit()
-    c.close()
 
 
 class Case(unittest.TestCase):
@@ -68,35 +56,70 @@ class Case(unittest.TestCase):
             c.close()
 
 
+class Recorded(Case):
+    def test_the_run_records_the_settings_that_select_and_size(self):                    # spec v6 G6
+        base = rn._config_hash(self.s)
+        for block, change in (("sizing", {"max_candidates": 4}), ("analysis", {"breadth_min": 0.6}),
+                              ("sell_rules", {"trail_atr_multiple": 2.5})):
+            other = self.s.model_copy(update={block: getattr(self.s, block).model_copy(update=change)})
+            self.assertNotEqual(rn._config_hash(other), base, block)
+        rn.run_scan(self.s, now=NOW)
+        self.assertEqual(self.q("SELECT config_hash FROM analysis_run WHERE kind='scan'"), [(base,)])
+        with mock.patch.object(rn.factors, "METHOD", "another"):
+            self.assertNotEqual(rn._config_hash(self.s), base)
+
+
 class Groups(Case):
     def test_candidates_and_near(self):
-        upx(self.s.crawl_db)
         self.crawl("UPDATE symbols SET exchange='UPCOM' WHERE symbol='S34'")
         snap = self.snap()
         rows = {r["symbol"]: r for r in snap.rows}
-        group = {g: sorted(s for s, r in rows.items() if g in r["groups"]) for g in ("candidate", "near")}
-        self.assertEqual(group["candidate"], ["S32", "S33", "S34"])            # UPX on top pushes S31 under 90
-        self.assertEqual(group["near"], ["S29", "S30", "S31", "UPX"])          # 80-90 above SMA20; UPX: top RS20, below SMA20
-        self.assertGreaterEqual(rows["UPX"]["metrics"]["rs20_pct"], 90)
-        self.assertEqual(rows["S28"]["groups"], [])                             # percentile 79.7, above SMA20: neither
+        self.assertEqual(sorted(s for s, r in rows.items() if "candidate" in r["groups"]), ["S31", "S32", "S33", "S34"])
+        near = {s for s, r in rows.items() if "near" in r["groups"]}
+        self.assertIn("S30", near)                                               # percentile 87.5, above SMA20
+        for s in near:
+            m = rows[s]["metrics"]
+            self.assertTrue(80 <= m["score_pct"] < 90 and m["close"] > m["sma_20"], s)
+        self.assertEqual(rows["S20"]["groups"], [])                             # further below: neither
         sc = snap.market["scan"]
-        self.assertEqual((sc["status"], sc["candidates"], sc["near"]), ("OK", 3, 4))
-        self.assertEqual((sc["liquid"], sc["covered"]), (39, 38))                # STL stopped trading: liquid, not priced
+        self.assertEqual((sc["status"], sc["candidates"], sc["near"]), ("OK", 4, len(near)))
+        self.assertEqual((sc["liquid"], sc["covered"]), (38, 37))                # STL stopped trading: liquid, not priced
+        self.assertEqual((sc["method"], sc["max_plans"], sc["no_statements"]), (factors.METHOD, 5, 36))
         self.assertIn("P03", [x["code"] for x in rows["S34"]["comments"]])      # UPCoM candidate: outside the fill simulation
-        self.assertNotIn("P03", [x["code"] for x in rows["UPX"]["comments"]])  # near: no plan, no note
 
-    def test_snapshot_rows_feed_the_plan_builder_like_the_scan_file(self):
-        snap = self.snap()
-        cands = {c.symbol: c for c in en.from_snapshot(snap.rows)}
-        self.assertEqual(len(cands), 36)                                        # every ranked name, nothing else
-        m = next(r["metrics"] for r in snap.rows if r["symbol"] == "S34")
-        c = cands["S34"]
-        self.assertEqual((c.close_vnd, c.sma20_vnd, c.natr14, c.percentile, c.trend_ok),
-                         (round(m["close"] * 1000), round(m["sma_20"] * 1000), m["atr14_pct"], m["rs20_pct"], True))
-        self.assertEqual([x.symbol for x in en.pick(list(cands.values()), self.s.sizing)], ["S34", "S33", "S32", "S31"])
+    def test_a_broken_risk_rule_is_shown_and_drops_nothing(self):                              # ADR-014
+        self.crawl(f"UPDATE daily_bars SET close=(SELECT close*1.069 FROM daily_bars b WHERE b.symbol='S34' AND b.d<'{SESSION}' ORDER BY b.d DESC "
+                   f"LIMIT 1) WHERE symbol='S34' AND d='{SESSION}'",
+                   "UPDATE daily_bars SET high=max(high, close) WHERE symbol='S34'")
+        rows = {r["symbol"]: r for r in self.snap().rows}
+        self.assertIn("X4_CEILING", rows["S34"]["metrics"]["risks"])
+        self.assertEqual(rows["S34"]["groups"], ["candidate"])
+        self.assertIn("R07", [x["code"] for x in rows["S34"]["comments"]])
+
+    def test_a_venue_that_was_closed_does_not_disqualify_its_stocks(self):                 # HNX, 24 and 25/12/2026
+        d1, d2 = weekdays(dt.date.fromisoformat(SESSION), 3)[:2]
+        self.crawl("UPDATE symbols SET exchange='HNX' WHERE symbol IN ('S20','S21')", "DELETE FROM symbols WHERE symbol='LOW'",
+                   f"UPDATE daily_bars SET volume=0 WHERE symbol IN ('S20','S21') AND d='{d1}'",
+                   f"DELETE FROM daily_bars WHERE symbol IN ('S20','S21','S22') AND d='{d2}'")
+        m = {r["symbol"]: r["metrics"] for r in self.snap().rows}
+        self.assertEqual((m["S20"]["rs_reason"], m["S21"]["rs_reason"]), (None, None))
+        self.assertEqual(m["S22"]["rs_reason"], "MISSING_SESSIONS")                        # HOSE traded that day: a real gap
 
 
 class InRun(Case):
+    def test_a_weak_market_warns_and_does_not_block_the_plans(self):                      # spec v6 E2, ADR-013
+        self.crawl(f"UPDATE daily_bars SET open=close*0.9, close=close*0.9, high=close, low=close*0.89 WHERE symbol='VNINDEX' AND d>='2026-12-01'",
+                   *(f"UPDATE daily_bars SET close=close*0.97, low=low*0.96 WHERE symbol='S{i:02d}' AND d='{SESSION}'" for i in range(26)))
+        r = rn.run_scan(self.s, now=NOW)
+        cov = json.loads(self.q("SELECT coverage_json FROM analysis_run WHERE kind='scan'")[0][0])["scan"]
+        self.assertEqual((cov["status"], cov["weak_market"]), ("OK", True))
+        self.assertEqual(self.q("SELECT COUNT(*) FROM entry_plan"), [(cov["candidates"],)])
+        self.assertIn("MARKET WARNING", r.digest_text)
+        self.assertEqual(self.q("SELECT COUNT(*) FROM entry_plan WHERE evidence_json LIKE '%The market is weak%'"), [(cov["candidates"],)])
+        t = ui.App(self.s, now_fn=lambda: NOW, port=8765, token="tok").handle("GET", "/board?g=candidate", HOST).text
+        self.assertIn("Cảnh báo: thị trường yếu hoặc chưa rõ trạng thái (WEAKER).", t)
+        self.assertTrue(listed(t))
+
     def test_two_runs_in_one_session_make_no_duplicate_plan(self):              # A-F3-b
         r = rn.run_scan(self.s, now=NOW)
         self.assertIn("Plans from the scan: 4 created.", r.digest_text)
@@ -141,7 +164,7 @@ class InRun(Case):
         sc = self.snap().market["scan"]
         self.assertEqual((sc["status"], sc["candidates"]), ("NO_CANDIDATES", 0))
         r = rn.run_scan(self.s, now=NOW)
-        self.assertIn("NO_CANDIDATES: no name meets the baseline today. This is a valid result, not a market call.", r.digest_text)
+        self.assertIn("NO_CANDIDATES: no name meets the rule today. This is a valid result, not a market call.", r.digest_text)
 
 
 def listed(page: str) -> list[str]:
@@ -171,7 +194,7 @@ class Board(Case):
 
     def test_sectors(self):                                                     # A-F4-a, A-F4-b
         t = self.board(g="sector")
-        self.assertRegex(t, r'<a href="/board\?g=sector" class="on sub"><span>Theo ngành</span><span>4</span>')
+        self.assertRegex(t, r'<a href="/board\?g=sector" class="on sub"><span>Theo ngành</span><span>5</span>')
         self.assertIn("tổng 36 mã", t)                                         # = eligible names
         names = [int(n) for n in re.findall(r'<td class="n">(\d+)</td>', t)]
         self.assertEqual(sum(names), 36)
@@ -181,7 +204,7 @@ class Board(Case):
         self.assertIn("Quét thị trường · Theo ngành · Hàng và dịch vụ công nghiệp (7)", t)
         self.assertEqual(listed(t), [f"S{i}" for i in range(20, 27)])
         t = self.board(g="sector", i="UNCLASSIFIED")
-        self.assertIn("Chưa phân ngành (6)", t)
+        self.assertIn("Chưa phân ngành (1)", t)
         self.assertIn("tổng 36 mã", self.board(g="sector", i="9999"))         # unknown code: the sector table again
         r = self.ui.handle("GET", "/api/board?g=sector", HOST)
         self.assertEqual(sum(x["names"] for x in json.loads(r.text)["sectors"]), 36)

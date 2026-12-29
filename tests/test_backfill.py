@@ -115,7 +115,7 @@ def add_symbol(b, symbol, tier, exchange="HOSE"):
 
 class BackfillTests(unittest.TestCase):
     def setUp(self):
-        self._tmp = tempfile.TemporaryDirectory()
+        self._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.tmp = self._tmp.name
 
     def tearDown(self):
@@ -197,7 +197,7 @@ class BackfillTests(unittest.TestCase):
 
     def test_fatal_error_stops_run(self):
         for code in ("VNSTOCK_RELEASE_EXPIRED", "VNSTOCK_TIER_ROUTE", "VNSTOCK_AUTH_CREDENTIAL_INVALID"):
-            with tempfile.TemporaryDirectory() as t:
+            with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as t:
                 b = new_bf(FakeSource(errors=[code]), t)
                 add_symbol(b, "AAA", 2)
                 add_symbol(b, "BBB", 2)
@@ -299,7 +299,7 @@ class BasisCheckTests(unittest.TestCase):
     LATER = TODAY + dt.timedelta(days=7)
 
     def setUp(self):
-        self._tmp = tempfile.TemporaryDirectory()
+        self._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.tmp = self._tmp.name
         b = new_bf(FakeSource(), self.tmp)                     # history up to TODAY, closes 10.5 (thousand VND)
         add_symbol(b, "AAA", 2)
@@ -426,7 +426,7 @@ class BasisCheckTests(unittest.TestCase):
 
 class RefsTests(unittest.TestCase):
     def setUp(self):
-        self._tmp = tempfile.TemporaryDirectory()
+        self._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.tmp = self._tmp.name
 
     def tearDown(self):

@@ -6,11 +6,12 @@ from __future__ import annotations
 
 import html
 
+from ai_stock_scanner.backtest.monitor import TEXT as METHOD_TEXT
 from ai_stock_scanner.holdings.monitor import ALARMS
 from ai_stock_scanner.holdings.report import FLAG_TEXT, render_status
 from ai_stock_scanner.plans.report import render_plan, size_brief
 
-NAV = [("/board", "Board"), ("/", "Overview"), ("/holdings", "Holdings"), ("/plans", "Buy plans"), ("/inbox", "Inbox"), ("/journal", "Journal"), ("/system", "System")]
+NAV = [("/board", "Board"), ("/", "Overview"), ("/holdings", "Holdings"), ("/plans", "Buy plans"), ("/backtest", "Kiểm nghiệm"), ("/inbox", "Inbox"), ("/journal", "Journal"), ("/system", "System")]
 
 # One dark token layer for every page (spec v3 S12). Text colours reach 4.5:1 on --surface and --bg (tests/test_ui_theme.py).
 # Vietnamese market colours: up green, down red, reference yellow, ceiling purple, floor cyan; colour is never the only signal.
@@ -139,7 +140,7 @@ def overview(c: dict) -> str:
         out.append(f'<table><tr><th>Ticker</th><th>Entry session</th><th>Buy only at or below</th><th>Stop (experimental)</th><th>Size</th></tr>{rows}</table>'
                    '<p class="small mut">For review; not orders. Above the band at the open: skip, do not chase.</p>')
     else:
-        out.append('<div class="card">None saved. An empty list says nothing about the market. Plans are built with <code>ai-scanner buy scan</code>.</div>')
+        out.append('<div class="card">None saved. An empty list says nothing about the market. Plans are made by the daily run (<code>ai-scanner run</code>).</div>')
 
     n = c["unread"]
     out.append(f'<h2>Inbox</h2><div class="card">{n} unread alert(s). <a href="/inbox">Open the inbox</a>.</div>')
@@ -220,9 +221,30 @@ def plans(c: dict) -> str:
         for p, st in c["rows"])
     table = (f'<table><tr><th>Entry session</th><th>Ticker</th><th>Status</th><th>Buy only at or below</th><th>Stop</th><th>Size</th></tr>{rows}</table>'
              if rows else '<div class="card">No buy plans saved.</div>')
-    return (table + '<h2>How plans are made</h2><div class="card small">Plans come from the baseline ranking (RS20). Run the scan in the vnstock '
-            "environment, then <code>ai-scanner buy scan</code> here. Stale data is shown as a preview and never saved. A plan is a "
+    return (table + '<h2>How plans are made</h2><div class="card small">The daily run (<code>ai-scanner run</code>) makes them from the '
+            "strongest candidates (RS20), and only from current prices. In a weak market each plan carries a warning. A plan is a "
             "conditional setup for review, not an order and not advice; every plan lists reasons not to act.</div>")
+
+
+def backtest(c: dict) -> str:
+    """The Kiểm nghiệm page (spec v6 F21): is the filter still working, the newest report, and the earlier runs."""
+    if not c["runs"]:
+        return ('<div class="card">Chưa có lần kiểm nghiệm nào. Chạy <code>ai-scanner backtest run</code> (vài phút), hoặc đăng ký lịch thứ Bảy: '
+                "<code>ai-scanner schedule xml --task backtest --out backtest.xml</code>.</div>")
+    s = c["status"]
+    card = ('<div class="card banner">Phương pháp đang dùng chưa được kiểm nghiệm. Chạy <code>ai-scanner backtest run</code>.</div>' if not s else
+            f'<div class="card banner {"bad" if s["state"] == "DECAY" else "good" if s["state"] == "PASS" else ""}"><b>Phương pháp đang dùng: '
+            f'{esc(METHOD_TEXT[s["state"]])}</b> · 126 phiên gần nhất đã có kết quả, dữ liệu tới {esc(s["data_to"])}.<br><span class="small">'
+            "Công cụ chỉ báo, không tự đổi tham số hay phương pháp.</span></div>")
+    rows = "".join(f'<tr><td class="n">{r["id"]}</td><td>{esc(r["created_at"][:10])}</td><td>{esc(r["method"])}</td><td>{esc(r["data_to"])}</td>'
+                   f'<td>{esc(METHOD_TEXT.get((r["summary"].get("status") or {}).get("state"), "—"))}</td><td class="n">{r["n_tried"]}</td></tr>' for r in c["runs"])
+    card += ('<details class="card"><summary>Cách đọc</summary><p>Mỗi phiên trong quá khứ, công cụ chọn mã đúng như hằng ngày, mua ở giá mở cửa phiên sau '
+             "nếu không vượt giá vào tối đa, bán ở giá mở cửa sau 10 phiên, trừ phí, thuế và trượt giá.</p><p><b>Vượt trội</b>: lợi nhuận đó trừ mức trung "
+             "bình của mọi mã đủ điều kiện. <b>Khoảng 95%</b>: khoảng mà mức vượt trội thật có thể nằm trong; chứa số 0 nghĩa là chưa chứng minh được. "
+             "<b>Sụt giảm</b>: lần giảm sâu nhất từ đỉnh. <b>ĐẠT</b>: cả khoảng nằm trên 0. <b>SUY GIẢM</b>: cả khoảng nằm dưới 0, hoặc sụt giảm quá 1,5 lần mức "
+             "tệ nhất ở vùng phát triển.</p></details>")
+    return (f'{card}<h2>Báo cáo mới nhất</h2><pre style="overflow:auto">{esc(c["text"])}</pre><h2>Các lần kiểm nghiệm</h2><table><tr><th>Số</th><th>Ngày chạy</th>'
+            f"<th>Phương pháp</th><th>Dữ liệu tới</th><th>Trạng thái</th><th>Số cấu hình đã thử</th></tr>{rows}</table>")
 
 
 def plan_detail(plan: dict, status: str, token: str, today: str) -> str:
@@ -327,6 +349,18 @@ def key_line(key: dict | None) -> str:
     return f"{src} key valid until {key['due_on']} ({key['days_left']} day(s) left)." + (renew if st == "SOON" else "")
 
 
+def channel_line(o: dict) -> str:
+    """One phone channel (spec v4 F13.5) in one English line. Never shows a token or chat id: neither is in the database."""
+    if not o["on"]:
+        return f"{o['title']}: off."
+    if o["blocked"]:
+        return (f"{o['title']}: STOPPED after three refusals (wrong token or chat). Run `ai-scanner alerts setup {o['channel']}` "
+                "in your own terminal.")
+    return (f"{o['title']}: on, detail level {o['level']}, last message {o['last_sent'] or 'none yet'}" + (" UTC" if o["last_sent"] else "")
+            + (f"; last error {o['last_error']}" if o["last_error"] else "")
+            + (f"; {o['unsent_high']} HIGH alert(s) not sent" if o["unsent_high"] else "") + ".")
+
+
 def rebase_notices(items: list[dict], token: str, nxt: str) -> str:
     """Held names whose price history was replaced after the oldest open lot (spec v3 A-F6-a), each with a "Seen" button."""
     return "".join(
@@ -367,6 +401,10 @@ def system(c: dict, token: str) -> str:
               + (f' ({esc(c["last_ingest"]["error_code"])})' if c["last_ingest"].get("error_code") else "") + "</div>" if c.get("last_ingest") else "")
            + (f'<div class="small">Data source: {esc(ses)}</div>' if ses else "")
            + (f'<div class="small">Financial statements: {esc(key)}</div>' if key else "") + "</div>"]
+    lines = [channel_line(o) for o in c.get("channels") or []]
+    out.append('<h2>Phone alerts</h2><div class="card">' + ("<br>".join(esc(x) for x in lines) or "No phone channel is set up.")
+               + '<div class="small mut">Set up with <code>ai-scanner alerts setup telegram</code> (or <code>zalo</code>) in your own '
+               'terminal; the token is typed there, never here.</div></div>')
     b = c["backup"]
     drill = b.get("drill")
     out.append(f'<h2>Backup</h2><div class="card">{esc(c["backup_line"])}<br><span class="small mut">Location: {esc(c["backup_dir"])}'

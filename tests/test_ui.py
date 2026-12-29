@@ -5,6 +5,7 @@ going through the single-writer commands. Synthetic data only.
 Run with:  & ".venv\\Scripts\\python.exe" -B -m unittest tests.test_ui -v
 """
 import http.client
+import json
 import sys
 import threading
 import unittest
@@ -19,8 +20,10 @@ from test_plans import PlanCase, at  # noqa: E402
 
 from ai_stock_scanner import cli, scheduling  # noqa: E402
 from ai_stock_scanner.alerts import run as rn  # noqa: E402
+from ai_stock_scanner.analysis import factors  # noqa: E402
 from ai_stock_scanner.holdings import commands as hc  # noqa: E402
-from ai_stock_scanner.storage.db import connect  # noqa: E402
+from ai_stock_scanner.storage.db import connect, init_database  # noqa: E402
+from ai_stock_scanner.storage.schema import SCANNER_MIGRATIONS  # noqa: E402
 from ai_stock_scanner.backup import service as bk  # noqa: E402
 from ai_stock_scanner.ui import app as ui  # noqa: E402
 from ai_stock_scanner.ui import views as v  # noqa: E402
@@ -369,6 +372,47 @@ class TestUiCommand(unittest.TestCase):
         with mock.patch("ai_stock_scanner.ui.app.make_server", side_effect=OSError(10048, "address in use")), redirect_stderr(err):
             self.assertEqual(cli.main(["ui", "--port", "8765"]), 2)
         self.assertIn("cannot listen on 127.0.0.1:8765", err.getvalue())
+
+
+class TestMethodStatus(UiCase):
+    """Spec v6 F21: the filter's health is shown, and nothing else changes (A-F21-a)."""
+    def record(self, state, method=None):
+        e = {"n": 80, "mean": -0.01, "t": -2.5, "lo": -0.02, "hi": -0.002}
+        summary = {"first": "2022-10-20", "last": "2026-11-10", "slippage": 0.0025, "zones": {}, "verdict": None, "gate": {}, "real_plans": None,
+                   "coverage": {"names": 40, "with_statements": 40, "plans": 5, "plans_with_statements": 5, "without_statements": []},
+                   "status": {"state": state, "variant": "rs20", "from": "2026-05-04", "to": "2026-10-26", "excess": e, "max_drawdown": -0.2, "drawdown_limit": -0.15}}
+        c = init_database(self.s.scanner_db, SCANNER_MIGRATIONS, db_kind="scanner", data_mode="real")
+        try:
+            c.execute("INSERT INTO backtest_run(created_at,method,variants_json,params_json,params_sha256,data_to,first_session,last_session,n_tried,"
+                      "summary_json,detail_file,code_version) VALUES('2026-11-14T04:00:00Z',?,'[]','{}','x','2026-11-10','2022-10-20','2026-11-10',3,?,'f','0')",
+                      (method or factors.METHOD, json.dumps(summary)))
+            c.commit()
+        finally:
+            c.close()
+
+    def test_no_backtest_yet_says_how_to_run_one(self):
+        self.assertIn("ai-scanner backtest run", self.get("/backtest").text)
+        self.assertNotIn("SUY GIẢM", self.get("/board").text)
+
+    def test_a_weakening_method_shows_on_the_board_and_in_the_digest(self):
+        before = rn._config_hash(self.s)
+        self.record("DECAY")
+        page = self.get("/backtest").text
+        self.assertIn("SUY GIẢM", page)
+        self.assertIn("Các lần kiểm nghiệm", page)
+        rn.run_scan(self.s, now=self.NOW)
+        c = connect(self.s.scanner_db, readonly=True)
+        self.addCleanup(c.close)
+        self.assertIn("FILTER WEAKENING", rn.latest_digest(c)["text"])
+        self.assertTrue("Phương pháp lọc: SUY GIẢM" in self.get("/board").text)
+        self.assertEqual(rn._config_hash(self.s), before)
+        self.record("PASS")
+        self.assertNotIn("SUY GIẢM", self.get("/board").text)
+
+    def test_the_status_of_another_method_is_not_shown_as_this_one(self):
+        self.record("DECAY", method="OLD")
+        self.assertNotIn("SUY GIẢM", self.get("/board").text)
+        self.assertIn("chưa được kiểm nghiệm", self.get("/backtest").text)
 
 
 if __name__ == "__main__":

@@ -1,16 +1,15 @@
-"""Turn baseline scan candidates into buy plans: entry band, default stop, time exit, sizing, evidence. Saves them to
+"""Turn the candidates of the daily snapshot into buy plans: entry band, default stop, time exit, sizing, evidence. Saves them to
 scanner.sqlite only when the inputs are current. A stale or mismatched scan is shown as a preview and never saved
 (STALE_INPUT: an old ranking must not read like tomorrow's setup).
 
-Candidates come from either the daily snapshot (`run`, S9) or a CSV written by scripts/scan/rs20_scan.py in the vnstock
-environment (`buy scan`). Both go through `build_from_candidates`. Nothing here fetches data or places an order.
+The caller (`run`) hands over the chosen names, already cut to the plan limit. Nothing here fetches data or places an order.
 """
 from __future__ import annotations
 
 import datetime as dt
 from dataclasses import dataclass, field
-from pathlib import Path
 
+from ai_stock_scanner.analysis import factors
 from ai_stock_scanner.analysis.features import PRICE_UNIT
 from ai_stock_scanner.config import Settings
 from ai_stock_scanner.holdings.ledger import replay
@@ -36,8 +35,6 @@ class BuildResult:
     stale_reasons: list[str]
     plans: list[dict] = field(default_factory=list)
     saved: dict[str, str] = field(default_factory=dict)       # ticker -> created | revised | unchanged
-    candidates_in_file: int = 0
-    notes: list[str] = field(default_factory=list)
 
 
 def assumption_notes(settings: Settings) -> list[str]:
@@ -50,15 +47,8 @@ def assumption_notes(settings: Settings) -> list[str]:
             "The theme limit uses the vendor ICB level-2 code as the sector proxy."]
 
 
-def build_plans(settings: Settings, csv_path: Path, now: dt.datetime, *, save: bool = True) -> BuildResult:
-    sig = en.signal_date_from_name(csv_path)
-    if sig is None:
-        raise en.ScanFileError(f"{csv_path.name}: the file name must end with _YYYY-MM-DD.csv (the signal session)")
-    return build_from_candidates(settings, sig, en.read_scan_csv(csv_path), now, save=save)
-
-
-def build_from_candidates(settings: Settings, sig: str, all_cands: list[en.Candidate], now: dt.datetime, *, save: bool = True,
-                          statuses: list[dict] | None = None) -> BuildResult:
+def build_from_candidates(settings: Settings, sig: str, picked: list[en.Candidate], now: dt.datetime, *, save: bool = True,
+                          statuses: list[dict] | None = None, weak_market: bool = False) -> BuildResult:
     """`sig`: the signal session of the ranking. `statuses`: holding statuses already computed by the caller."""
     closed = closed_dates(settings.scanner_db)
     asof = expected_session(now, closed)
@@ -71,10 +61,7 @@ def build_from_candidates(settings: Settings, sig: str, all_cands: list[en.Candi
         reasons.append(f"local price data is {fresh.get('status', 'EMPTY').lower()} (latest bar {fresh.get('latest_bar')})")
     out = BuildResult(sig, asof.isoformat(), bool(reasons), reasons)
 
-    picked = en.pick(all_cands, settings.sizing)
-    out.candidates_in_file = len(all_cands)
     if not picked:
-        out.notes.append("No candidate passes the baseline rule (percentile and trend). An empty list says nothing about the market.")
         return out
 
     entry_session = session_after(sig_date, 1, closed).date
@@ -125,12 +112,12 @@ def build_from_candidates(settings: Settings, sig: str, all_cands: list[en.Candi
                       "limits": settings.sizing.model_dump(mode="json"), "assumptions": assumption_notes(settings),
                       "engine": "sizing_ref (R10 4.1)"}
             out.plans.append({
-                "ticker": c.symbol, "signal_session": sig, "baseline": en.BASELINE, "exchange": c.exchange,
+                "ticker": c.symbol, "signal_session": sig, "baseline": factors.METHOD, "exchange": c.exchange,
                 "signal_close_vnd": c.close_vnd, "entry_session": entry_session.isoformat(), "entry_cap_vnd": band["entry_cap_vnd"],
                 "floor_vnd": band["floor_vnd"], "ceiling_vnd": band["ceiling_vnd"], "stop_vnd": stop,
                 "time_exit_session": time_exit.isoformat(), "time_exit_sessions": n_exit, "sizing": sizing,
-                "evidence": en.evidence(c, band, stop_pct=stop_pct, signal_at_ceiling=at_ceiling, sizing_status=pers["status"])
-                | {"percentile": c.percentile, "unobtainable": band["unobtainable"], "stop_pct": round(stop_pct, 4)},
+                "evidence": en.evidence(c, band, stop_pct=stop_pct, signal_at_ceiling=at_ceiling, sizing_status=pers["status"], weak_market=weak_market)
+                | {"percentile": c.percentile, "score": c.score, "flags": list(c.flags), "unobtainable": band["unobtainable"], "stop_pct": round(stop_pct, 4)},
                 "data_cutoff": fresh.get("latest_bar")})
     finally:
         for x in (crawl, app):
@@ -145,6 +132,4 @@ def build_from_candidates(settings: Settings, sig: str, all_cands: list[en.Candi
                 p["plan_key"], out.saved[p["ticker"]] = key, how
         finally:
             conn.close()
-    elif save and out.stale:
-        out.notes.append("STALE_INPUT: nothing was saved. Refresh the data and re-run the scan, then run this again.")
     return out

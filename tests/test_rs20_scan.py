@@ -161,7 +161,7 @@ class Scan(unittest.TestCase):
 
 
 class AgreesWithTheBoard(unittest.TestCase):
-    """Criteria C1 and C2 of the board (analysis/) must pick the same names as this baseline scan."""
+    """The board's eligibility and RS20 column (analysis/) must agree with this frozen baseline."""
 
     def test_same_eligibility_percentiles_and_candidates(self):
         stocks = trending(30)
@@ -174,7 +174,8 @@ class AgreesWithTheBoard(unittest.TestCase):
         conn = make_db(stocks)
         res = rs.run_scan(conn, "sma20", today=ASOF)
         t = {"near_stop_pct": 0.03, "atr_lo": 0.03, "atr_hi": 0.12, "min_turnover_vnd": rs.MIN_TURNOVER_VND,
-             "min_ranked": 30, "pct_min": rs.PERCENTILE_MIN, "breadth_min": 0.5, "sector_min_names": 5, "coverage_min": 0.8, "near_pct_band": 10}
+             "min_ranked": 30, "pct_min": rs.PERCENTILE_MIN, "breadth_min": 0.5, "sector_min_names": 5, "coverage_min": 0.8, "near_pct_band": 10,
+             "max_candidates": 5}
         board = {r["symbol"]: r for r in sn.build(conn, session=DATES[-1], t=t).rows}
         scan = dict(zip(res["ranked"].symbol, res["ranked"].percentile))
         ranked = {s: r["metrics"]["rs20_pct"] for s, r in board.items() if r["metrics"]["rs20_pct"] is not None}
@@ -183,7 +184,7 @@ class AgreesWithTheBoard(unittest.TestCase):
             self.assertAlmostEqual(ranked[s], round(p, 2), places=6, msg=s)
         reasons = Counter(r["metrics"]["rs_reason"] for r in board.values() if r["metrics"]["rs_reason"])
         self.assertEqual(reasons, res["reasons"])
-        ok = {s for s, r in board.items() if all(x["ok"] for x in r["criteria"] if x["id"] in ("C1", "C2"))}
+        ok = {s for s, r in board.items() if (r["metrics"]["rs20_pct"] or 0) >= rs.PERCENTILE_MIN and r["criteria"][0]["ok"]}
         picked = {c["symbol"] for c in res["candidates"]}
         self.assertTrue(picked <= ok)
         self.assertEqual(len(picked), min(len(ok), rs.MAX_CANDIDATES))

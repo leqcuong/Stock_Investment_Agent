@@ -403,6 +403,10 @@ class TestCli(RunCase):
             code, out, _ = self.call("run", "--auto", "--quiet", "--config", self.cfg(), "--no-backup")
         fake.assert_not_called()
         self.assertNotIn("backup:", out)
+        fake = mock.Mock(return_value=SimpleNamespace(status="partial", error_code=None))
+        with mock.patch.object(cli, "refresh", fake), mock.patch.object(cli, "liquid_coverage", return_value=0.06):
+            self.call("run", "--auto", "--quiet", "--config", self.cfg(), "--no-backup")
+        fake.assert_called_once()                                           # only the index is fresh: the read is resumed
         monday = dt.datetime(2026, 11, 9, 16, 0, tzinfo=VN_TZ)
         with mock.patch.object(cli, "refresh", mock.Mock(side_effect=RuntimeError("boom"))):
             code, out, _ = self.call("run", "--auto", "--quiet", "--config", self.cfg(), "--no-backup", now=monday)

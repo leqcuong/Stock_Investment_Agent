@@ -12,7 +12,7 @@ event is raised for the changes the transition rules name (alerts/transitions.py
 
 Market scan (S9, spec v2 F3): when the snapshot's scan status is OK, its candidates go through the buy-plan builder of S4
 (plans/build.py), which saves a plan only when the data is current and never twice with the same content. Plans are
-saved before the run's transaction, as `buy scan` does; the snapshot is then rebuilt so the new plans show as setups.
+saved before the run's transaction; the snapshot is then rebuilt so the new plans show as setups.
 
 Plan results (S10, spec v2 F9): in the same transaction, every plan past its time exit gets its result stored once
 (plans/results.py).
@@ -27,9 +27,12 @@ from dataclasses import dataclass
 
 from ai_stock_scanner import __version__
 from ai_stock_scanner.alerts import digest as dg
+from ai_stock_scanner.alerts import message as mg
 from ai_stock_scanner.alerts import outbox as ob
+from ai_stock_scanner.analysis import factors
 from ai_stock_scanner.analysis import watchlist as wl
 from ai_stock_scanner.analysis.snapshot import Snapshot, build_snapshot, write_snapshot
+from ai_stock_scanner.backtest import monitor
 from ai_stock_scanner.backup.service import backup_status
 from ai_stock_scanner.config import Settings
 from ai_stock_scanner.holdings.monitor import monitor_holdings, rebase_notices
@@ -73,6 +76,12 @@ def _fingerprint(statuses: list[dict], untracked, setups: list[dict] | None = No
     return hashlib.sha256(json.dumps(parts, sort_keys=True, default=str).encode()).hexdigest()
 
 
+def _config_hash(settings: Settings) -> str:
+    """The method and the settings that decide what is selected, planned and sold; money and paths are left out."""
+    parts = [factors.METHOD] + [getattr(settings, k).model_dump_json() for k in ("sell_rules", "sizing", "analysis")]
+    return hashlib.sha256("\n".join(parts).encode()).hexdigest()[:16]
+
+
 def _snapshot(settings: Settings, session: str, statuses: list[dict], setups: list[dict], watch: list[str],
               watch_prev: dict) -> tuple[Snapshot, str | None]:
     """(snapshot, error code or None). The market snapshot never stops the holdings analysis."""
@@ -88,7 +97,8 @@ def _plans(settings: Settings, snap: Snapshot, statuses: list[dict], now: dt.dat
     if snap.status != "OK" or scan["status"] != "OK":
         return scan
     try:
-        res = build_from_candidates(settings, snap.asof, en.from_snapshot(snap.rows), now, statuses=statuses)
+        res = build_from_candidates(settings, snap.asof, en.from_snapshot(snap.rows)[:scan["max_plans"]], now, statuses=statuses,
+                                    weak_market=scan["weak_market"])
     except Exception as exc:                                    # noqa: BLE001 - shown in the digest and the run's warnings
         return scan | {"plan_error": type(exc).__name__.upper()[:60]}
     return scan | {"plans": res.saved, "not_saved": res.stale_reasons}
@@ -146,7 +156,7 @@ def run_scan(settings: Settings, *, now: dt.datetime, trigger: str = "manual", t
                              "ORDER BY run_id DESC LIMIT 1").fetchone()
         last_ingest = dict(zip(("status", "error_code", "finished_at"), li)) if li else None
         status = "completed" if fresh["status"] == "FRESH" else "partial"
-        config_hash = hashlib.sha256(settings.sell_rules.model_dump_json().encode()).hexdigest()[:16]
+        config_hash = _config_hash(settings)
 
         scanner.execute(
             "INSERT INTO analysis_run(kind,session_date,trigger,status,started_at,scheduled_for,lease_pid,on_time,late_by_s,"
@@ -161,17 +171,26 @@ def run_scan(settings: Settings, *, now: dt.datetime, trigger: str = "manual", t
                        if crawl is not None else [])
             transitions = ob.plan_transitions(scanner, statuses)
             watch = ob.watch_transitions(scanner, watch_states) if snap.status == "OK" else []
+            key, operational = key_status(settings), dg.operational_events(last_ingest, fresh)
+            method = monitor.latest(scanner)
             dig = dg.build_digest(session=session, transitions=transitions, freshness=fresh, late=late,
                                   scheduled_for=scheduled.strftime("%Y-%m-%d %H:%M"),
                                   run_at=now.astimezone(VN_TZ).strftime("%Y-%m-%d %H:%M"), last_ingest=last_ingest,
                                   untracked_broker=report.untracked_broker, setups=setups,
                                   backup=backup_status(settings, now), market=snap.market if snap.status == "OK" else None,
                                   watch=watch if snap.status == "OK" else None, scan=scan, results=results,
-                                  key=key_status(settings), rebased=rebase_notices(settings))
+                                  key=key, rebased=rebase_notices(settings), method=method)
+            run_at = now.astimezone(VN_TZ).strftime("%H:%M %d/%m")
+            dig["brief"] = mg.build_brief(session=session, vintage=vintage, statuses=statuses, setups=setups, watch=watch,
+                                          freshness=fresh, late=late, run_at=run_at, needs_session=bool(operational), key=key,
+                                          cautions=(("WEAK_MARKET",) if scan.get("weak_market") else ())
+                                          + (("FILTER_DECAY",) if method and method["state"] == "DECAY" else ()),
+                                          market=snap.market, rows=snap.rows, method=method)
+            next_open = dt.datetime.combine(session_after(dt.date.fromisoformat(session), 1, closed).date, OPEN_TIME, VN_TZ)
             rec = ob.record_scan(scanner, run_id=run_id, session=session, vintage=vintage, transitions=transitions, digest=dig,
-                                 operational=dg.operational_events(last_ingest, fresh), late=late, now=now)
+                                 operational=operational, late=late, now=now)
             rec.events += ob.record_watchlist(scanner, run_id=run_id, session=session, vintage=vintage, transitions=watch,
-                                              late=late, now=now)
+                                              late=late, now=now, setup_deliver_by=utc_z(next_open))
             if snap_error is None:
                 write_snapshot(scanner, snap, run_id=run_id, vintage=vintage, now=now)
             warnings = ((["STALE_DATA"] if status == "partial" else []) + (["SNAPSHOT_FAILED"] if snap_error else [])

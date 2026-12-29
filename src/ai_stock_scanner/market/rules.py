@@ -1,5 +1,5 @@
-"""Price rules in raw VND (R03 4.9, broker-documented; see ADR-006). Same values as scripts/scan/rs20_scan.py,
-which keeps its own copy until a later slice makes it import this module."""
+"""Price rules in raw VND (R03 4.9, broker-documented; see ADR-006). The one copy the app uses; the research
+script scripts/scan/rs20_scan.py runs in the vnstock environment and has its own (tests/test_rs20_scan.py compares them)."""
 from __future__ import annotations
 
 import math

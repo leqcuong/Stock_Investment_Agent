@@ -142,7 +142,7 @@ def load_plan_status(settings, app: sqlite3.Connection | None, key: str, today: 
     LookupError with a plain message when there is nothing to show."""
     from ai_stock_scanner.storage.db import connect
     if not settings.scanner_db.exists():
-        raise LookupError("no buy plans have been saved yet (run `ai-scanner buy scan` first)")
+        raise LookupError("no buy plans have been saved yet (`ai-scanner run` makes them)")
     sc = connect(settings.scanner_db, readonly=True)
     try:
         try:

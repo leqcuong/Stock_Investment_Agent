@@ -383,3 +383,41 @@ CREATE TABLE plan_result(
 
 SCANNER_MIGRATIONS = [(1, SCANNER_V1), (2, SCANNER_V2), (3, SCANNER_V3), (4, SCANNER_V4), (5, SCANNER_V5), (6, SCANNER_V6),
                       (7, SCANNER_V7)]
+
+# S14 (spec v4): external channels. channel_log is replayed to know whether a channel is on, since when, and how much detail
+# its messages carry; `blocked` = three authentication failures in a row. No token or chat id is ever stored here.
+SCANNER_V8 = _fmt("""
+CREATE TABLE channel_log(
+  log_id INTEGER PRIMARY KEY AUTOINCREMENT,
+  channel TEXT NOT NULL CHECK(channel IN ('telegram','zalo')),
+  action TEXT NOT NULL CHECK(action IN ('on','off','level','blocked')),
+  level INTEGER CHECK(level BETWEEN 0 AND 2),
+  at TEXT NOT NULL CHECK(at GLOB '@TS'),
+  CHECK(action NOT IN ('on','level') OR level IS NOT NULL));
+""" + _immutable("cl", "channel_log", "channel_log", ("log_id",)) + """
+CREATE TABLE reminder_log(
+  day TEXT NOT NULL CHECK(day GLOB '@DATE'),
+  channel TEXT NOT NULL,
+  at TEXT NOT NULL CHECK(at GLOB '@TS'),
+  PRIMARY KEY(day, channel)) WITHOUT ROWID;
+""" + _immutable("rl", "reminder_log", "reminder_log", ("day", "channel"), composite=True))
+
+# S24 (spec v6 F19.8): one row per backtest, never edited, so the number of settings ever tried on the same past stays visible.
+SCANNER_V9 = _fmt("""
+CREATE TABLE backtest_run(
+  backtest_id INTEGER PRIMARY KEY AUTOINCREMENT,
+  created_at TEXT NOT NULL CHECK(created_at GLOB '@TS'),
+  method TEXT NOT NULL,
+  variants_json TEXT NOT NULL,
+  params_json TEXT NOT NULL,
+  params_sha256 TEXT NOT NULL,
+  data_to TEXT NOT NULL CHECK(data_to GLOB '@DATE'),
+  first_session TEXT NOT NULL CHECK(first_session GLOB '@DATE'),
+  last_session TEXT NOT NULL CHECK(last_session GLOB '@DATE'),
+  n_tried INTEGER NOT NULL,
+  summary_json TEXT NOT NULL,
+  detail_file TEXT NOT NULL,
+  code_version TEXT NOT NULL);
+""" + _immutable("bt", "backtest_run", "backtest_run", ("backtest_id",)))
+
+SCANNER_MIGRATIONS = [*SCANNER_MIGRATIONS, (8, SCANNER_V8), (9, SCANNER_V9)]

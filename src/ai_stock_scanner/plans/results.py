@@ -31,6 +31,12 @@ COLS = ("plan_key", "ticker", "signal_session", "entry_session", "exit_session",
         "ret_net", "stop_hit", "stop_hit_session")
 
 
+def net_return(open_entry: float, open_exit: float, fees, slippage: float = 0.0) -> float:
+    """Return of buying at one open and selling at another, after fees, sale tax and `slippage` (a fraction per side)."""
+    return (open_exit * (1 - slippage) * (1 - fees.fee_sell_rate - fees.tax_rate)
+            / (open_entry * (1 + slippage) * (1 + fees.fee_buy_rate)) - 1)
+
+
 def evaluate(plan: dict, bars: list[Day], *, asof: str, rebased_on: str | None, fees) -> dict:
     """The result of one plan as of `asof` (the newest market session). `fees`: the `sizing` settings."""
     t, entry, exit_ = plan["signal_session"], plan["entry_session"], plan["time_exit_session"]
@@ -45,7 +51,7 @@ def evaluate(plan: dict, bars: list[Day], *, asof: str, rebased_on: str | None, 
     if eb is None or not eb.open:
         return out | {"status": "ENTRY_UNOBSERVED"}
     oe, ox = round(eb.open * PRICE_UNIT), round(xb.open * PRICE_UNIT)
-    ret = ox * (1 - fees.fee_sell_rate - fees.tax_rate) / (oe * (1 + fees.fee_buy_rate)) - 1
+    ret = net_return(oe, ox, fees)
     stop = plan.get("stop_vnd")
     hit = next((b.d for b in bars if entry <= b.d < xb.d and stop and b.close * PRICE_UNIT <= stop), None)
     return out | {"status": "FILLED" if oe <= plan["entry_cap_vnd"] else "NOT_FILLED", "exit_session": xb.d,

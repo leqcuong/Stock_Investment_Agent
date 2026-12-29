@@ -97,9 +97,10 @@ def watch_transitions(conn: sqlite3.Connection, states: dict[str, dict]) -> list
 
 
 def record_watchlist(conn: sqlite3.Connection, *, run_id: int, session: str, vintage: int, transitions: list[Transition],
-                     late: bool = False, synthetic: bool = False, now: dt.datetime) -> int:
+                     late: bool = False, synthetic: bool = False, now: dt.datetime, setup_deliver_by: str | None = None) -> int:
     """State rows and events (context 'watchlist') inside the caller's transaction. Returns the number of new events.
-    The payload has reasons and no quantity: a watched name is never treated as owned (A-F2-b)."""
+    The payload has reasons and no quantity: a watched name is never treated as owned (A-F2-b).
+    `setup_deliver_by`: a new setup is not pushed outside after this instant (spec v4 F10.3)."""
     stamp, n = utc_z(now), 0
     for t in transitions:
         conn.execute("INSERT INTO watchlist_state_log(run_id,ticker,session_date,vintage_seq,state,status_json,created_at) "
@@ -107,7 +108,7 @@ def record_watchlist(conn: sqlite3.Connection, *, run_id: int, session: str, vin
         if t.emit:
             n += _insert_event(conn, event_key("TRANSITION", t.ticker, "watchlist", t.prev, t.new, session, vintage), run_id,
                                "TRANSITION", t.ticker, "watchlist", t.prev, t.new, session, vintage, t.severity, late, synthetic,
-                               t.status, stamp)
+                               t.status, stamp, setup_deliver_by if t.new == "ENTRY_SETUP" else None)
     return n
 
 
@@ -132,6 +133,9 @@ def record_scan(conn: sqlite3.Connection, *, run_id: int, session: str, vintage:
         conn.execute("INSERT INTO holding_state_log(run_id,ticker,session_date,vintage_seq,state,status_json,created_at) "
                      "VALUES(?,?,?,?,'CLOSED',?,?)", (run_id, ticker, session, vintage, "{}", stamp))
     for op in operational:
+        if conn.execute("SELECT 1 FROM alert_event WHERE event_type='OPERATIONAL' AND to_state=? AND session_date=?",
+                        (op.code, session)).fetchone():
+            continue                                      # once per session, whatever the vintage (ADR-011 item 8)
         res.events += _insert_event(conn, event_key("OPERATIONAL", None, "system", None, op.code, session, vintage), run_id,
                                     "OPERATIONAL", None, "system", None, op.code, session, vintage, op.severity, late,
                                     synthetic, {"code": op.code, "message": op.message}, stamp)
@@ -141,13 +145,13 @@ def record_scan(conn: sqlite3.Connection, *, run_id: int, session: str, vintage:
 
 
 def _insert_event(conn, key, run_id, etype, ticker, context, frm, to, session, vintage, severity, late, synthetic,
-                  payload, stamp) -> int:
+                  payload, stamp, deliver_by=None) -> int:
     cur = conn.execute(
         "INSERT INTO alert_event(event_key,run_id,event_type,ticker,context,from_state,to_state,session_date,vintage_seq,"
-        "severity,late,synthetic,payload_json,created_at) "
-        "SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM alert_event WHERE event_key=?)",
+        "severity,late,synthetic,payload_json,created_at,deliver_by) "
+        "SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM alert_event WHERE event_key=?)",
         (key, run_id, etype, ticker, context, frm, to, session, vintage, severity, int(late), int(synthetic),
-         json.dumps(payload), stamp, key))
+         json.dumps(payload), stamp, deliver_by, key))
     return cur.rowcount
 
 
@@ -180,7 +184,7 @@ def deliver(conn: sqlite3.Connection, channel: str, transport: Transport, now: d
     for key, deliver_by in due(conn, channel, now):
         last = conn.execute("SELECT MAX(attempt) FROM alert_delivery WHERE event_key=? AND channel=?", (key, channel)).fetchone()[0] or 0
         attempt = last + 1
-        if deliver_by and utc_z(now) > deliver_by:           # a stale setup is not pushed, but stays in the inbox
+        if channel != "inbox" and deliver_by and utc_z(now) > deliver_by:   # a stale setup is not pushed, but stays in the inbox
             _rec(conn, key, channel, attempt, "abandoned", now, failure="EXPIRED_BEFORE_DELIVERY")
             res.abandoned += 1
             continue

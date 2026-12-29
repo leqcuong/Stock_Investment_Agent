@@ -16,7 +16,7 @@ from urllib.parse import urlencode
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_snapshot import NOW, make_crawl  # noqa: E402
+from test_snapshot import NOW, clean_env, make_crawl  # noqa: E402
 
 from ai_stock_scanner.alerts import run as rn  # noqa: E402
 from ai_stock_scanner.config import Settings, load_settings  # noqa: E402
@@ -105,6 +105,7 @@ class Notices(unittest.TestCase):
 
 class Key(unittest.TestCase):
     def setUp(self):
+        clean_env(self)
         self.s = Settings(data_dir=Path(tempfile.mkdtemp()), fundamentals={"source": "fhsc", "key_warn_days": 5})
 
     def probe(self, stdout, exc=None):
@@ -155,7 +156,7 @@ class Key(unittest.TestCase):
 
     def test_example_config_loads(self):
         s = load_settings(ROOT / "configs" / "example.yaml")
-        self.assertEqual((s.fundamentals.max_symbols, s.fundamentals.refetch_days, s.fundamentals.key_warn_days), (50, 7, 5))
+        self.assertEqual((s.fundamentals.max_symbols, s.fundamentals.refetch_days, s.fundamentals.key_warn_days), (100, 7, 5))
 
 
 if __name__ == "__main__":

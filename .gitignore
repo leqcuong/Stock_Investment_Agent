@@ -7,5 +7,9 @@ __pycache__/
 *.pyc
 research/_bundles/
 .venv/
+.venv-research/
 *.egg-info/
 temp_file/
+configs/example.yaml
+pyproject.toml
+.gitignore

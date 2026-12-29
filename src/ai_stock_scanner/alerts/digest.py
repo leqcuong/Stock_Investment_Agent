@@ -31,8 +31,10 @@ def scan_lines(scan: dict, session: str) -> list[str]:
     st = scan["status"]
     if st == "NO_SNAPSHOT":
         return ["Market scan: not run (no market snapshot)."]
-    L = [f"Market scan (R06 baseline, observational): {scan['candidates']} candidate(s), {scan['near']} near "
+    L = [f"Market scan ({scan['method']}, EXPERIMENTAL): {scan['candidates']} candidate(s), {scan['near']} near "
          f"(one of C1/C2 short), {scan['ranked']:,} names ranked."]
+    if scan["ranked"] and scan["no_statements"]:
+        L.append(f"{scan['no_statements']:,} ranked names have no usable financial statements: a loss could not be checked for them.")
     if st == "STALE":
         L.append(f"No plan: prices end {scan['asof']}, before session {session}. An old ranking is not tomorrow's setup.")
     elif st == "PARTIAL_RANKING":
@@ -41,7 +43,7 @@ def scan_lines(scan: dict, session: str) -> list[str]:
     elif st == "INSUFFICIENT_CROSS_SECTION":
         L.append(f"No ranking: only {scan['eligible']:,} eligible names. No plan.")
     elif st == "NO_CANDIDATES":
-        L.append("NO_CANDIDATES: no name meets the baseline today. This is a valid result, not a market call.")
+        L.append("NO_CANDIDATES: no name meets the rule today. This is a valid result, not a market call.")
     elif scan.get("plan_error"):
         L.append(f"Plans could not be built ({scan['plan_error']}); the ranking is on the board.")
     elif scan.get("not_saved"):
@@ -49,6 +51,8 @@ def scan_lines(scan: dict, session: str) -> list[str]:
     else:
         made = {k: sum(1 for v in scan.get("plans", {}).values() if v == k) for k in ("created", "revised", "unchanged")}
         L.append("Plans from the scan: " + (", ".join(f"{n} {k}" for k, n in made.items() if n) or "none") + ".")
+        if scan["weak_market"]:
+            L.append("MARKET WARNING: the market is weak or its state is unknown. This does not block the plans; read the market line above first.")
     return L
 
 
@@ -74,7 +78,8 @@ def build_digest(*, session: str, transitions: list[Transition], freshness: dict
                  scheduled_for: str | None = None, run_at: str | None = None, synthetic: bool = False,
                  last_ingest: dict | None = None, untracked_broker: list | None = None, setups: list[dict] | None = None, backup: dict | None = None,
                  market: dict | None = None, watch: list[Transition] | None = None, scan: dict | None = None,
-                 results: list[dict] | None = None, key: dict | None = None, rebased: list[dict] | None = None) -> dict:
+                 results: list[dict] | None = None, key: dict | None = None, rebased: list[dict] | None = None,
+                 method: dict | None = None) -> dict:
     statuses = [t.status for t in transitions]
     alarms = [s for s in statuses if s["state"] in ALARMS]
     lacking = [s for s in statuses if s["state"] == "INSUFFICIENT_DATA"]
@@ -119,6 +124,8 @@ def build_digest(*, session: str, transitions: list[Transition], freshness: dict
     if scan:
         L += [f"   {x}" for x in scan_lines(scan, session)]
     if setups:
+        if method and method["state"] == "DECAY":
+            L.append("   FILTER WARNING (SUY GIẢM): the backtest finds that this way of choosing has lately done worse than it should; see section 5.")
         for p in setups:
             L.append(f"   {p['ticker']:<6} buy only at or below {p['entry_cap_vnd']:,} on {p['entry_session']}; stop {p['stop_vnd'] or 0:,}; "
                      f"{size_brief(p)}  ({p['plan_key']})")
@@ -163,6 +170,13 @@ def build_digest(*, session: str, transitions: list[Transition], freshness: dict
     if key and key.get("state") in ("SOON", "DUE"):
         sysl.append(f"{key['source']} key " + ("EXPIRED" if key["state"] == "DUE" else f"expires in {key['days_left']} day(s)")
                     + f" ({key['due_on']}): store a new one with `vnstock keys set {key['source']}` in your own terminal.")
+    if method and method["state"] == "DECAY":
+        sysl.append(f"FILTER WEAKENING (SUY GIẢM): backtest {method['backtest_id']} (data to {method['data_to']}) finds that the way candidates are "
+                    "chosen no longer beats the average eligible stock, or falls more than it ever did. Nothing was changed; see `ai-scanner "
+                    "backtest report` before acting on a new setup.")
+    elif scan is not None:
+        sysl.append(f"Filter check: {method['state']} (backtest {method['backtest_id']}, data to {method['data_to']})." if method else
+                    "Filter check: never done for this method; run `ai-scanner backtest run`.")
     sysl.append(footer_line(backup) if backup else "Backup: status not checked in this run.")
     L += [f"   {x}" for x in sysl]
     L += ["", "Analysis only. No order is placed by this tool. Trailing and default-target rules are experimental."]

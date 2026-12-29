@@ -65,7 +65,7 @@ class Rules(unittest.TestCase):
 
 
 class InRun(unittest.TestCase):
-    """S31 is a setup on Friday (percentile 90.3) and drops 5% on Monday; S05 is held and watched; LOW is thin."""
+    """S31 is a setup on Friday (percentile 90.3) and drops 8% on Monday, below its SMA20; S05 is held and watched; LOW is thin."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
@@ -88,7 +88,7 @@ class InRun(unittest.TestCase):
     def latest(self):
         return dict(self.q("SELECT ticker, state FROM watchlist_state_latest"))
 
-    def monday(self, s31=0.95):
+    def monday(self, s31=0.92):
         """Next session: every name keeps its trend, S31 drops by (1 - s31)."""
         c = sqlite3.connect(self.s.crawl_db)
         for sym, close in c.execute("SELECT symbol, close FROM daily_bars WHERE d=? AND batch='b1'", (EXP,)).fetchall():

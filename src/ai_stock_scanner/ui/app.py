@@ -15,6 +15,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import secrets
+import sqlite3
 import sys
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -22,11 +23,13 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from ai_stock_scanner import scheduling
+from ai_stock_scanner.alerts.dispatch import overview as channel_overview
 from ai_stock_scanner.alerts.inbox import list_inbox
 from ai_stock_scanner.alerts.run import latest_digest
 from ai_stock_scanner.analysis import chart as ch
 from ai_stock_scanner.analysis import fundamentals as fu
 from ai_stock_scanner.analysis import snapshot as sn
+from ai_stock_scanner.backtest import monitor, report
 from ai_stock_scanner.backup import service as bk
 from ai_stock_scanner.config import Settings
 from ai_stock_scanner.holdings import commands as hc
@@ -37,15 +40,14 @@ from ai_stock_scanner.ingest.refresh import key_status, session_status
 from ai_stock_scanner.ingest.sessions import VN_TZ, closed_dates, expected_session, freshness_report, render_freshness, sessions_between
 from ai_stock_scanner.plans import results as pr
 from ai_stock_scanner.plans import store as plan_store
-from ai_stock_scanner.plans.entry import ScanFileError
 from ai_stock_scanner.storage.db import connect, init_database, sqlite_wal_reset_safe
 from ai_stock_scanner.storage.schema import APP_STATE_MIGRATIONS
 from ai_stock_scanner.ui import board as bd
 from ai_stock_scanner.ui import views as v
 
 MAX_BODY = 64 * 1024
-PAGES = {"/", "/holdings", "/plans", "/inbox", "/journal", "/system"}
-TITLES = {"/": "Overview", "/holdings": "Holdings", "/plans": "Buy plans", "/inbox": "Inbox", "/journal": "Journal", "/system": "System"}
+PAGES = {"/", "/holdings", "/plans", "/backtest", "/inbox", "/journal", "/system"}
+TITLES = {"/": "Overview", "/holdings": "Holdings", "/plans": "Buy plans", "/backtest": "Kiểm nghiệm", "/inbox": "Inbox", "/journal": "Journal", "/system": "System"}
 SECURITY = {"Cache-Control": "no-store", "X-Frame-Options": "DENY", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
             "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"}
 BOARD_CSP = ("default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; form-action 'self'; "
@@ -185,7 +187,7 @@ class App:
             return _page(404, "<h1>Unknown action</h1>")
         try:
             msg, lvl = handler(form), "ok"
-        except (hc.CommandError, ScanFileError, bk.BackupError, LookupError, ValueError) as exc:
+        except (hc.CommandError, bk.BackupError, LookupError, ValueError) as exc:
             msg, lvl = (exc.args[0] if isinstance(exc, LookupError) else str(exc)), "err"
         sep = "&" if "?" in nxt else "?"
         return Response(303, b"", {"Location": nxt + sep + urlencode({"msg": msg[:300], "lvl": lvl}), **SECURITY})
@@ -261,6 +263,12 @@ class App:
         expected = expected_session(self._now(), closed)
         asof = ctx["context"]["asof"] if ctx["context"] else None
         watch, plan = set(), None
+        sc = self._scanner_ro()
+        if sc is not None:
+            try:
+                ctx["method"] = monitor.latest(sc)
+            finally:
+                sc.close()
         app = self._app_ro()
         if app is not None:
             try:
@@ -273,10 +281,10 @@ class App:
         fin = self._financials(t, ctx["row"]["metrics"]) if t and ctx.get("row") else None
         ctx.update(ticker=t or None, tab=tab if tab in dict(bd.TABS) else bd.DEFAULT_TAB, sort=s, desc=d, exch=x, token=self.token, watch=watch, expected=expected.isoformat(),
                    behind=len(sessions_between(dt.date.fromisoformat(asof), expected, closed)) if asof else None,
-                   plan_key=plan["plan_key"] if plan else None, max_plans=self.settings.sizing.max_candidates,
+                   plan_key=plan["plan_key"] if plan else None,
                    sector_min_names=self.settings.analysis.sector_min_names, session=self._source_session(),
                    session_warn_hours=self.settings.vnstock.session_warn_hours, key=self._source_key(),
-                   rebased=rebase_notices(self.settings), fin=fin, fin_source=self.settings.fundamentals.source)
+                   channels=channel_overview(self.settings), rebased=rebase_notices(self.settings), fin=fin, fin_source=self.settings.fundamentals.source)
         page = v.layout("Bảng quyết định", "/board", bd.page(ctx), msg=msg, level=lvl, lang="vi", extra_css=bd.CSS,
                         main_class="board", scripts=BOARD_SCRIPTS if ctx.get("row") else ())
         return _page(200, page, {"Content-Security-Policy": BOARD_CSP})
@@ -406,6 +414,21 @@ class App:
                     x.close()
         return v.plans({"rows": rows})
 
+    def _p_backtest(self, q):
+        sc, rows, status = self._scanner_ro(), [], None
+        if sc is not None:
+            try:
+                rows = sc.execute("SELECT backtest_id, created_at, method, data_to, n_tried, summary_json FROM backtest_run "
+                                  "ORDER BY backtest_id DESC LIMIT 12").fetchall()
+                status = monitor.latest(sc)
+            except sqlite3.DatabaseError:                          # scanner.sqlite older than v9
+                rows = []
+            finally:
+                sc.close()
+        runs = [dict(zip(("id", "created_at", "method", "data_to", "n_tried"), r)) | {"summary": json.loads(r[5])} for r in rows]
+        text = report.render(runs[0]["summary"], n_tried=runs[0]["n_tried"], backtest_id=runs[0]["id"]) if runs else None
+        return v.backtest({"runs": runs, "status": status, "text": text}), {"lang": "vi"}
+
     def _p_inbox(self, q) -> str:
         show_all = (q.get("all") or [""])[0] == "1"
         return v.inbox({"items": list_inbox(self.settings, include_acked=show_all), "all": show_all}, self.token)
@@ -434,14 +457,15 @@ class App:
         notes = [("Equity is not set: buy-plan sizes show as 'cannot be assessed'." if s.account.equity_vnd is None else
                   f"Equity is set (as of {s.account.as_of or 'no date: treated as stale'})."),
                  "Fee and tax rates used for sizing are placeholders until you enter your broker's tariff (section 10 of the manual).",
-                 f"Alerts reach this inbox only (channel: {s.alerts.channel}).",
+                 "Alerts always reach the inbox here; phone channels are listed under Phone alerts.",
                  f"Data folder: {s.resolved_data_dir()}",
                  ("This computer's SQLite has the WAL-reset fix." if sqlite_wal_reset_safe() else
                   "This computer's SQLite predates the WAL-reset fix: do not run two copies of the tool at once.")]
         tasks = running_tasks(s, now)
         body = v.system({"freshness_text": render_freshness(fr) if fr else "No price database found.", "last_ingest": self._last_ingest(),
                          "backup": bs, "backup_line": bk.footer_line(bs), "backup_dir": str(bk.backup_root(s)), "scheduler": self.sched_text,
-                         "settings_notes": notes, "tasks": tasks, "session": self._source_session(), "key": self._source_key()}, self.token)
+                         "settings_notes": notes, "tasks": tasks, "session": self._source_session(), "key": self._source_key(),
+                         "channels": channel_overview(s)}, self.token)
         return body, ({"refresh_s": RELOAD_S} if tasks else {})
 
     # ------------------------------------------------------------------------------------------ actions (each returns a message)

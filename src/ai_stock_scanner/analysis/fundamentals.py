@@ -3,8 +3,9 @@
 Statements are VND; bar prices are thousand VND, so price-over-earnings ratios multiply the close by 1,000 (A-F5-c).
 Quarterly income and cash-flow lines are standalone quarters; TTM = the last four consecutive quarters. Every metric is
 {id, label, value, unit, period, reason, flags}: `value` is None exactly when `reason` says why (never a 0 for a missing
-number, A-F5-e); `flags` are caveats shown next to a value. The values describe; they never enter the checklist, the
-ranking or the daily run's fingerprint (F5.3). Comments F01-F04 are made when the page is viewed, not stored.
+number, A-F5-e); `flags` are caveats shown next to a value. M01-M21 describe; they never enter the checklist, the ranking
+or the daily run's fingerprint (F5.3). The risk rules and the MF-v1 score (analysis/factors.py) use `facts` instead:
+the same statements, but only the quarters that were public on a given day. Comments F01-F04 are made when the page is viewed, not stored.
 """
 from __future__ import annotations
 
@@ -19,6 +20,10 @@ SECTOR_NA = ("M03", "M04", "M05", "M08", "M09")           # not meaningful for t
 STALE_DAYS = 120                                          # a latest statement this long after its period end is pointed out
 SHARE_DRIFT = 0.02                                        # derived share count moving more than this in 4 quarters
 QUARTERS_SHOWN = 8
+REPORT_LAG_DAYS = {1: 60, 2: 60, 3: 60, 4: 105}           # spec v6 F17.6: a quarter counts as public this long after its end
+COLLECTION_START = "2026-12-25"                           # the first read: later quarters also have a true first-seen date
+FACT_MAX_AGE_DAYS = 290                                   # the newest public quarter ended longer ago: treated as unknown
+PARENT_PROFIT = "IS_PROFIT_AFTER_TAX_FOR_SHAREHOLDERS_OF_PARENT_COMPANY"
 REASON_TEXT = {"NO_DATA": "chưa có dữ liệu", "MISSING_LINE": "nguồn không có dòng này", "NO_PRIOR": "thiếu kỳ so sánh",
                "NEG_BASE": "kỳ gốc âm hoặc bằng 0", "NEG_EQUITY": "vốn chủ âm", "NOT_MEANINGFUL": "không có ý nghĩa (LN âm hoặc gần 0)",
                "NOT_COMPUTABLE_SECTOR": "không áp dụng cho ngân hàng, bảo hiểm, chứng khoán", "NO_PRICE": "chưa có giá",
@@ -43,6 +48,7 @@ class Statements:
     meta: dict[str, dict]                                      # statement -> company_type, latest_period, retrieved_at, fetched_at
     company_type: str | None = None
     failed: dict[str, str] = field(default_factory=dict)       # statement -> error code of the latest attempt, when not done
+    first_seen: dict[str, str] = field(default_factory=dict)   # income-statement quarter -> when this tool first stored it
 
     def v(self, st: str, line: str, period: str | None):
         return self.lines.get((st, line), {}).get(period) if period else None
@@ -66,6 +72,8 @@ def load(conn: sqlite3.Connection, symbol: str) -> Statements | None:
             "SELECT statement, company_type, latest_period, retrieved_at, fetched_at FROM fin_fetch f WHERE symbol=? AND "
             "status='done' AND fetch_id=(SELECT MAX(fetch_id) FROM fin_fetch WHERE symbol=f.symbol AND statement=f.statement "
             "AND status='done')", (symbol,))}
+        seen = dict(conn.execute("SELECT period, MIN(first_seen_at) FROM fin_line WHERE symbol=? AND statement='IS' GROUP BY period",
+                                 (symbol,)))
     except sqlite3.DatabaseError:
         return None
     if not rows and not fetches:
@@ -76,7 +84,7 @@ def load(conn: sqlite3.Connection, symbol: str) -> Statements | None:
     meta = {st: {"company_type": ct, "latest_period": lp, "retrieved_at": ra, "fetched_at": fa} for st, (ct, lp, ra, fa) in done.items()}
     failed = {st: (code or status) for st, status, code, *_ in fetches if status != "done"}
     ctype = next((m["company_type"] for st in ("IS", "BS", "CF") if (m := meta.get(st)) and m["company_type"]), None)
-    return Statements(symbol, lines, meta, ctype, failed)
+    return Statements(symbol, lines, meta, ctype, failed, seen)
 
 
 # ------------------------------------------------------------------------------------------------ periods
@@ -108,6 +116,64 @@ def period_end(period: str) -> dt.date | None:
 def label(period: str | None) -> str:
     yq = _q(period or "")
     return f"Q{yq[1]}/{yq[0]}" if yq else (period or "?")
+
+
+# ------------------------------------------------------------------------------------------------ what was public on a day
+def known_on(period: str, first_seen: str | None = None) -> str | None:
+    """The day a quarter counts as public (YYYY-MM-DD). The source has no publication date, so this is an assumed lag; a
+    quarter that ended after this tool began to collect is also never known before it was first seen."""
+    end = period_end(period)
+    if not end:
+        return None
+    day = (end + dt.timedelta(days=REPORT_LAG_DAYS[_q(period)[1]])).isoformat()
+    return max(day, first_seen[:10]) if first_seen and end.isoformat() > COLLECTION_START else day
+
+
+def known_quarter(fs: Statements, asof: str) -> str | None:
+    """The newest quarter with a parent profit that was public on `asof`; None when there is none or it is too old."""
+    for p in sorted(fs.lines.get(("IS", PARENT_PROFIT), {}), reverse=True):
+        day = known_on(p, fs.first_seen.get(p))
+        if day and day <= asof and fs.v("IS", PARENT_PROFIT, p) is not None:
+            return p if (dt.date.fromisoformat(asof) - period_end(p)).days <= FACT_MAX_AGE_DAYS else None
+    return None
+
+
+def facts(fs: Statements, p: str, year: int) -> dict:
+    """What the filter needs from quarter `p` (from `known_quarter`): type, period, np_ttm, equity, roe, f_pass and f_n (the
+    seven F signals that hold and that can be computed), and mcap, mcap_year: the source's market value at the last year
+    end before `year` that it has. Historical values are the source's latest restatement (PROXY_AVAILABILITY)."""
+    def ttm(st, line, last):
+        vals = [fs.v(st, line, shift(last, k)) for k in range(4)]
+        return None if None in vals else sum(vals)
+
+    def div(a, b):
+        return None if a is None or not b or b <= 0 else a / b
+
+    def rises(now, before):
+        return None if now is None or before is None else now > before
+
+    def bs(line, k=0):
+        return fs.v("BS", line, shift(p, k))
+    y1 = shift(p, 4)
+    npat, npat1 = (ttm("IS", "IS_NET_PROFIT_AFTER_TAX", q) for q in (p, y1))
+    cfo = ttm("CF", "CF_NET_CASH_FLOWS_FROM_OPERATING_ACTIVITIES", p)
+    rev, rev1 = (ttm("IS", "IS_NET_REVENUE", q) for q in (p, y1))
+    gross, gross1 = (ttm("IS", "IS_GROSS_PROFIT", q) for q in (p, y1))
+    ta1, ta2 = bs("BS_TOTAL_ASSETS", 4), bs("BS_TOTAL_ASSETS", 8)                  # assets at the start of each 12 months
+    signals = {"roa_positive": None if npat is None else npat > 0, "cfo_positive": None if cfo is None else cfo > 0,
+               "roa_up": rises(div(npat, ta1), div(npat1, ta2)),
+               "cfo_above_profit": rises(cfo, npat),
+               "current_ratio_up": rises(div(bs("BS_SHORT_TERM_ASSETS"), bs("BS_SHORT_TERM_LIABILITIES")),
+                                         div(bs("BS_SHORT_TERM_ASSETS", 4), bs("BS_SHORT_TERM_LIABILITIES", 4))),
+               "gross_margin_up": rises(div(gross, rev), div(gross1, rev1)),
+               "asset_turnover_up": rises(div(rev, ta1), div(rev1, ta2))}
+    counted = [v for v in signals.values() if v is not None]
+    np_ttm, eq = ttm("IS", PARENT_PROFIT, p), [bs("BS_EQUITY", k) for k in range(5)]
+    caps = fs.lines.get(("RATIO_Y", "market_cap"), {})
+    cap_year = next((y for y in (year - 1, year - 2) if caps.get(str(y))), None)
+    return {"type": fs.company_type, "period": p, "np_ttm": np_ttm, "equity": eq[0],
+            "roe": None if np_ttm is None or None in eq else div(np_ttm, sum(eq) / 5), "f_pass": sum(counted), "f_n": len(counted),
+            "signals": signals, "mcap": caps.get(str(cap_year)) if cap_year else None, "mcap_year": cap_year}
 
 
 # ------------------------------------------------------------------------------------------------ metrics
@@ -230,7 +296,9 @@ def metrics(fs: Statements, *, close_kvnd: float | None, rebased_on: str | None 
     else:
         years = sorted(fs.lines.get(("RATIO_Y", "eps"), {}).items())
         latest = next((v for _, v in reversed(years) if v is not None), None)
-        if latest is not None and r_eps == "MISSING_LINE":
+        # banks have no EPS line; FHSC sends the line for other companies but leaves every quarter blank
+        blank = p is not None and all(iv(eps_line, shift(p, k)) is None for k in range(4))
+        if latest is not None and (r_eps == "MISSING_LINE" or blank):
             eps, eps_flags = latest, ["SOURCE_ANNUAL"]
         else:
             eps_reason = r_eps

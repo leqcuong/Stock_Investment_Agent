@@ -1,11 +1,10 @@
-"""Tests for the S4 buy-plan slice: entry band, default stop, candidate rule, sizing adapter and engine parity, plan storage
+"""Tests for the S4 buy-plan slice: entry band, default stop, candidates, sizing adapter and engine parity, plan storage
 and status, fills against plans, digest wiring, and the CLI path.
 
 Synthetic data only: no network, no vnstock, no real data.
 Run with the app environment:  & ".venv\\Scripts\\python.exe" -B -m unittest tests.test_plans -v
 """
 import ast
-import csv
 import datetime as dt
 import importlib.util
 import io
@@ -28,6 +27,7 @@ from test_holdings import series  # noqa: E402
 
 from ai_stock_scanner import cli  # noqa: E402
 from ai_stock_scanner.alerts import run as rn  # noqa: E402
+from ai_stock_scanner.analysis import factors  # noqa: E402
 from ai_stock_scanner.config import Account, Settings, Sizing  # noqa: E402
 from ai_stock_scanner.holdings import commands as hc  # noqa: E402
 from ai_stock_scanner.ingest.sessions import VN_TZ  # noqa: E402
@@ -35,7 +35,7 @@ from ai_stock_scanner.plans import entry as en  # noqa: E402
 from ai_stock_scanner.plans import report as rp  # noqa: E402
 from ai_stock_scanner.plans import sizing_inputs as si  # noqa: E402
 from ai_stock_scanner.plans import store  # noqa: E402
-from ai_stock_scanner.plans.build import build_plans  # noqa: E402
+from ai_stock_scanner.plans.build import build_from_candidates  # noqa: E402
 from ai_stock_scanner.sizing import engine as eng  # noqa: E402
 from ai_stock_scanner.storage.db import connect, init_database  # noqa: E402
 from ai_stock_scanner.storage.schema import APP_STATE_MIGRATIONS, SCANNER_MIGRATIONS  # noqa: E402
@@ -110,57 +110,30 @@ class TestDefaultStop(unittest.TestCase):
                 self.assertEqual(stop % (10 if stop < 10_000 else 50 if stop < 50_000 else 100), 0)
 
 
-def cand(sym, score, pct=99.0, trend=True, close=125_000, natr=0.04, ex="HOSE"):
-    return en.Candidate(sym, ex, close, 0.3, close - 5_000, natr, 5e10, score, pct, trend)
+def cand(sym="AAA", score=80.0, pct=99.0, close=125_000, flags=(), risks=()):
+    return en.Candidate(sym, "HOSE", close, 0.3, round(close * 0.95), 0.04, 5e10, score, pct, flags, risks)
 
 
-class TestPick(unittest.TestCase):
-    def test_rule_threshold_trend_order_and_limit(self):
-        cs = [cand("AAA", 0.30), cand("BBB", 0.50), cand("CCC", 0.40, pct=89.9), cand("DDD", 0.45, trend=False),
-              cand("EEE", 0.50), cand("FFF", 0.20), cand("GGG", 0.10), cand("HHH", 0.05), cand("III", 0.01)]
-        got = [c.symbol for c in en.pick(cs, Sizing())]
-        self.assertEqual(got, ["BBB", "EEE", "AAA", "FFF", "GGG"])         # equal scores by symbol; top 5; CCC and DDD out
+class TestCandidates(unittest.TestCase):
+    def row(self, sym, score, groups=("candidate",)):
+        return {"symbol": sym, "groups": list(groups), "metrics": {"exchange": "HOSE", "close": 12.5, "ret_20": 0.1, "sma_20": 11.333, "atr14_pct": 0.04,
+                "turnover20_vnd": 5e10, "score": score, "score_pct": 95.0, "flags": [], "risks": []}}
 
-    def test_percentile_boundary_is_inclusive(self):
-        self.assertEqual([c.symbol for c in en.pick([cand("AAA", 0.3, pct=90.0)], Sizing())], ["AAA"])
+    def test_only_the_candidate_group_best_score_first_in_whole_vnd(self):
+        got = en.from_snapshot([self.row("CCC", 70.0), self.row("BBB", 90.0), self.row("AAA", 90.0), self.row("DDD", 99.0, ("near",))])
+        self.assertEqual([c.symbol for c in got], ["AAA", "BBB", "CCC"])
+        self.assertEqual((got[0].close_vnd, got[0].sma20_vnd, got[0].percentile), (12_500, 11_333, 95.0))
 
-    def test_thresholds_come_from_the_settings(self):
-        r = Sizing(max_candidates=1, min_percentile=95.0)
-        got = en.pick([cand("AAA", 0.3, pct=94.0), cand("BBB", 0.2), cand("CCC", 0.4)], r)
-        self.assertEqual([c.symbol for c in got], ["CCC"])
-
-
-class TestScanFile(unittest.TestCase):
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
-        self.addCleanup(self.tmp.cleanup)
-
-    def write(self, name, rows, header=None):
-        p = Path(self.tmp.name) / name
-        header = header or ["symbol", "exchange", "close", "r20", "sma20", "prior_high20", "natr14", "turnover_median_vnd",
-                            "score", "percentile", "trend_ok"]
-        with open(p, "w", newline="", encoding="utf-8") as fh:
-            w = csv.writer(fh)
-            w.writerow(header)
-            w.writerows(rows)
-        return p
-
-    def test_reads_thousand_vnd_as_whole_vnd(self):
-        p = self.write("rs20_sma20_2026-11-05.csv", [["NKG", "HOSE", "12.5", "0.366", "11.333", "12.5", "0.043", "7.1e10", "0.365", "99.6", "True"]])
-        c = en.read_scan_csv(p)[0]
-        self.assertEqual((c.symbol, c.close_vnd, c.sma20_vnd, c.trend_ok), ("NKG", 12_500, 11_333, True))
-
-    def test_missing_column_and_bad_row_are_named(self):
-        p = self.write("x_2026-11-05.csv", [["A", "HOSE", "1"]], header=["symbol", "exchange", "close"])
-        with self.assertRaisesRegex(en.ScanFileError, "missing columns"):
-            en.read_scan_csv(p)
-        p = self.write("y_2026-11-05.csv", [["A", "HOSE", "abc", "0.1", "1", "1", "0.1", "1", "0.1", "99", "True"]])
-        with self.assertRaisesRegex(en.ScanFileError, "line 2"):
-            en.read_scan_csv(p)
-
-    def test_signal_date_comes_from_the_file_name(self):
-        self.assertEqual(en.signal_date_from_name(Path("rs20_sma20_2026-11-05.csv")), "2026-11-05")
-        self.assertIsNone(en.signal_date_from_name(Path("candidates.csv")))
+    def test_the_evidence_names_the_method_what_is_missing_and_a_weak_market(self):
+        ev = en.evidence(cand(flags=("FIN_UNKNOWN",)), en.entry_band("HOSE", 125_000), stop_pct=0.08, signal_at_ceiling=False, sizing_status="OK")
+        self.assertIn(factors.METHOD, ev["why_listed"][0])
+        self.assertIn("a loss or negative equity could not be checked", " ".join(ev["reasons_against"]))
+        self.assertNotIn("The market is weak", " ".join(ev["reasons_against"]))
+        self.assertNotIn("Risk noted", " ".join(ev["reasons_against"]))
+        ev = en.evidence(cand(risks=("X1_LOSS", "X4_CEILING")), en.entry_band("HOSE", 125_000), stop_pct=0.08, signal_at_ceiling=False, sizing_status="OK")
+        self.assertIn("Risk noted, not used to drop the name: parent profit of the last four quarters is not positive.", ev["reasons_against"])
+        ev = en.evidence(cand(), en.entry_band("HOSE", 125_000), stop_pct=0.08, signal_at_ceiling=False, sizing_status="OK", weak_market=True)
+        self.assertIn("The market is weak", ev["reasons_against"][0])
 
     def test_content_hash_is_stable_and_sensitive(self):
         a = {"x": 1, "y": [1, 2]}
@@ -265,18 +238,9 @@ class PlanCase(unittest.TestCase):
         crawl.commit()
         crawl.close()
 
-    def csv(self, rows=None, name="rs20_sma20_2026-11-06.csv"):
-        rows = rows if rows is not None else [("AAA", 125.0, 0.40, 99.0), ("BBB", 50.0, 0.30, 95.0)]
-        p = self.dir / name
-        with open(p, "w", newline="", encoding="utf-8") as fh:
-            w = csv.writer(fh)
-            w.writerow(["symbol", "exchange", "close", "r20", "sma20", "prior_high20", "natr14", "turnover_median_vnd", "score", "percentile", "trend_ok"])
-            for sym, close, score, pct in rows:
-                w.writerow([sym, "HOSE", close, score, close * 0.95, close, 0.04, 5e10, score, pct, "True"])
-        return p
-
-    def build(self, settings=None, **kw):
-        return build_plans(settings or self.s, kw.pop("path", None) or self.csv(), kw.pop("now", self.NOW), **kw)
+    def build(self, settings=None, sig="2026-11-06", cands=None, **kw):
+        cands = [cand("AAA", 90.0), cand("BBB", 80.0, 95.0, 50_000)] if cands is None else cands
+        return build_from_candidates(settings or self.s, sig, cands, kw.pop("now", self.NOW), **kw)
 
     def scanner(self):
         c = connect(self.s.scanner_db, readonly=True)
@@ -297,7 +261,8 @@ class TestBuildPlans(PlanCase):
         self.assertEqual((a["signal_close_vnd"], a["entry_cap_vnd"], a["floor_vnd"], a["ceiling_vnd"]), (125_000, 127_500, 116_300, 133_700))
         self.assertLess(a["stop_vnd"], a["entry_cap_vnd"])
         self.assertEqual(r.saved, {"AAA": "created", "BBB": "created"})
-        self.assertEqual(self.rows("SELECT ticker, rev FROM entry_plan ORDER BY ticker"), [("AAA", 0), ("BBB", 0)])
+        self.assertEqual(self.rows("SELECT ticker, rev, baseline FROM entry_plan ORDER BY ticker"),
+                         [("AAA", 0, factors.METHOD), ("BBB", 0, factors.METHOD)])
 
     def test_without_equity_the_size_is_cannot_assess_with_labelled_examples(self):
         p = self.build().plans[0]
@@ -325,13 +290,12 @@ class TestBuildPlans(PlanCase):
         self.assertEqual(sorted(keys), ["AAA|2026-11-06|r1", "BBB|2026-11-06|r1"])      # equity changes every plan's size
 
     def test_stale_scan_is_a_preview_and_saves_nothing(self):
-        r = self.build(path=self.csv(name="rs20_sma20_2026-11-05.csv"))
+        r = self.build(sig="2026-11-05")
         self.assertTrue(r.stale)
         self.assertIn("2026-11-05", " ".join(r.stale_reasons))
         self.assertEqual(len(r.plans), 2)
         self.assertEqual(r.saved, {})
         self.assertFalse(self.s.scanner_db.exists() and self.rows("SELECT COUNT(*) FROM entry_plan")[0][0])
-        self.assertIn("STALE_INPUT", rp.render_build(r))
 
     def test_stale_prices_block_saving_even_when_the_file_date_is_right(self):
         (self.dir / "market_daily.sqlite").unlink()
@@ -340,15 +304,6 @@ class TestBuildPlans(PlanCase):
         self.assertTrue(r.stale)
         self.assertEqual(r.saved, {})
         self.assertEqual(r.plans[0]["sizing"]["personal"]["status"], "CANNOT_ASSESS")           # a stale price is never sized
-
-    def test_no_candidate_is_reported_as_nothing_about_the_market(self):
-        r = self.build(path=self.csv(rows=[("AAA", 125.0, 0.4, 80.0)]))
-        self.assertEqual(r.plans, [])
-        self.assertIn("says nothing about the market", " ".join(r.notes))
-
-    def test_file_name_without_a_date_is_refused(self):
-        with self.assertRaisesRegex(en.ScanFileError, "must end with _YYYY-MM-DD"):
-            self.build(path=self.csv(name="candidates.csv"))
 
     def test_saved_plan_cannot_be_edited_or_deleted(self):
         self.build()
@@ -390,7 +345,7 @@ class TestPersonalSizing(PlanCase):
     def test_short_volume_history_cannot_be_assessed_and_is_not_a_zero(self):
         (self.dir / "market_daily.sqlite").unlink()
         self.make_crawl(n=25)
-        p = self.build(settings=self.equity(), path=self.csv()).plans[0]
+        p = self.build(settings=self.equity()).plans[0]
         self.assertEqual(p["sizing"]["personal"]["status"], "OK")                              # 25 bars still give 20 volumes
         (self.dir / "market_daily.sqlite").unlink()
         self.make_crawl(n=19)
@@ -559,7 +514,7 @@ class TestDigestWiring(PlanCase):
 
     def test_digest_wording_stays_neutral(self):
         self.build()
-        text = (self.run_scan().digest_text + rp.render_build(self.build())).lower()
+        text = (self.run_scan().digest_text + "".join(rp.render_plan(p) for p in self.build().plans)).lower()
         for word in ("top pick", "guarantee", "will rise", "buy now", "must buy", "expected gain", "recommend"):
             self.assertNotIn(word, text)
         for needle in ("not orders", "do not chase", "not an order and not advice", "reasons not to act"):
@@ -587,11 +542,10 @@ class TestCli(PlanCase):
             code = cli.main(list(argv))
         return code, out.getvalue(), err.getvalue()
 
-    def test_scan_list_fill_and_cancel_through_the_command_line(self):
-        f = str(self.csv())
-        code, out, _ = self.call("buy", "--config", self.cfg(), "scan", "--file", f)
+    def test_show_list_fill_and_cancel_through_the_command_line(self):
+        self.build()
+        code, out, _ = self.call("buy", "--config", self.cfg(), "show", "AAA|2026-11-06|r0")
         self.assertEqual(code, 0)
-        self.assertIn("AAA|2026-11-06|r0", out)
         self.assertIn("Conditional setup for review", out)
         code, out, _ = self.call("buy", "--config", self.cfg(), "list")
         self.assertIn("ENTRY_SETUP", out)
@@ -618,12 +572,6 @@ class TestCli(PlanCase):
         self.build()
         code, _, err = self.call("buy", "--config", self.cfg(), "show", "ZZZ|2026-11-06|r0")
         self.assertIn("no plan", err)
-
-    def test_preview_saves_nothing(self):
-        code, out, _ = self.call("buy", "--config", self.cfg(), "scan", "--file", str(self.csv()), "--preview")
-        self.assertEqual(code, 0)
-        self.assertIn("(preview, not saved)", out)
-        self.assertFalse(self.s.scanner_db.exists())
 
 
 if __name__ == "__main__":

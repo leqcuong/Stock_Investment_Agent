@@ -3,7 +3,7 @@ it is held. EXPERIMENTAL rules (D4):
 
   HELD               the ticker is also an open position: the holding monitor owns it, nothing is evaluated here
   INSUFFICIENT_DATA  no price, prices behind the expected session, or C1/C2 cannot be decided (not ranked)
-  ENTRY_SETUP        C1 (close above SMA20) and C2 (RS20 percentile >= 90)
+  ENTRY_SETUP        C1 (close above SMA20) and C2 (RS20 percentile >= 90), like the candidates
   WEAKENING          not a setup now, and either the previous session was ENTRY_SETUP or the close just crossed below SMA20
   WAIT               anything else (including a name below the R06 liquidity gate, which can never be a setup)
 
@@ -15,8 +15,8 @@ from __future__ import annotations
 GROUP = {"ENTRY_SETUP": "watch_setup", "WAIT": "watch_wait", "WEAKENING": "watch_weak", "INSUFFICIENT_DATA": "watch_nodata",
          "HELD": "watch_held"}
 REASON_EN = {"NO_BARS": "no price data", "STALE_DATA": "prices are behind the expected session",
-             "NOT_RANKED": "no RS20 percentile (not ranked)", "NO_SMA20": "fewer than 20 sessions",
-             "HELD": "also an open position: see holdings", "SETUP": "close above SMA20 and RS20 percentile at or above 90",
+             "NOT_RANKED": "not ranked", "NO_SMA20": "fewer than 20 sessions",
+             "HELD": "also an open position: see holdings", "SETUP": "close above SMA20, RS20 percentile at or above 90",
              "WAS_SETUP": "setup conditions weakened (it was a setup in the previous session)",
              "CROSSED_BELOW_SMA20": "setup conditions weakened (the close just crossed below SMA20)",
              "MISSING_C1": "close not above SMA20", "MISSING_C2": "RS20 percentile below 90",

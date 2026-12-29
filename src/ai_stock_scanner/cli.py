@@ -20,13 +20,11 @@ from ai_stock_scanner.holdings.monitor import monitor_holdings
 from ai_stock_scanner.holdings.report import render_report
 from ai_stock_scanner.ingest import fundamentals
 from ai_stock_scanner.ingest.calendar_sync import sync_calendar
-from ai_stock_scanner.ingest.refresh import CRAWL_DELAY_S, refresh
+from ai_stock_scanner.ingest.refresh import CRAWL_DELAY_S, liquid_coverage, refresh
 from ai_stock_scanner.ingest.sessions import VN_TZ, closed_dates, freshness_report, render_freshness
 from ai_stock_scanner.plans import results as plan_results
 from ai_stock_scanner.plans import store as plan_store
-from ai_stock_scanner.plans.build import build_plans
-from ai_stock_scanner.plans.entry import ScanFileError
-from ai_stock_scanner.plans.report import render_build, render_list, render_plan
+from ai_stock_scanner.plans.report import render_list, render_plan
 from ai_stock_scanner.storage.db import MigrationError, connect, init_database, sqlite_wal_reset_safe
 from ai_stock_scanner.storage.schema import APP_STATE_MIGRATIONS, SCANNER_MIGRATIONS
 
@@ -93,15 +91,74 @@ def cmd_fundamentals(args) -> int:
     settings = load_settings(args.config)
     now = _now()
     symbols = [s.strip().upper() for s in args.symbols.split(",") if s.strip()] or None
+    if args.liquid and symbols:
+        raise hc.CommandError("use either --symbols or --liquid")
     if args.plan:
-        todo, skipped = fundamentals.plan(settings, now, symbols, args.force)
+        todo, skipped = fundamentals.plan(settings, now, symbols, args.force, args.liquid)
         print(f"would read {len(todo)} name(s), about {len(todo) * fundamentals.SECONDS_PER_SYMBOL // 60} min"
               + (f"; {skipped} skipped (read within {settings.fundamentals.refetch_days} days)" if skipped else "")
               + (": " + ", ".join(todo) if todo else ""))
         return 0
-    r = fundamentals.run_fundamentals(settings, now=now, symbols=symbols, force=args.force)
+    r = fundamentals.run_fundamentals(settings, now=now, symbols=symbols, force=args.force, liquid=args.liquid)
     print(f"fundamentals: {r.status} - {r.message}")
     return 0 if r.status in ("completed", "nothing_due") else 1
+
+
+def cmd_backtest(args) -> int:
+    """Replay the past through the filter (spec v6 F19). Reads prices and statements, changes no plan, alert or setting."""
+    import json
+    from ai_stock_scanner.backtest import engine, monitor, report, stats
+    settings = load_settings(args.config)
+    if args.action == "report":
+        row = None
+        if settings.scanner_db.exists():
+            c = connect(settings.scanner_db, readonly=True)
+            try:
+                row = c.execute("SELECT backtest_id, n_tried, summary_json FROM backtest_run ORDER BY backtest_id DESC LIMIT 1").fetchone()
+            except sqlite3.DatabaseError:
+                row = None
+            finally:
+                c.close()
+        if not row:
+            print("No backtest yet. Run `ai-scanner backtest run` first.")
+            return 1
+        print(report.render(json.loads(row[2]), n_tried=row[1], backtest_id=row[0]))
+        return 0
+    if not settings.crawl_db.exists():
+        raise hc.CommandError("there are no prices yet; run `ai-scanner refresh --all` first")
+    data = engine.load(settings, fundamentals.ever_liquid(settings))
+    if len(data.statements) < engine.MIN_STATEMENTS * len(data.stocks):
+        raise hc.CommandError(f"only {len(data.statements)} of {len(data.stocks)} names have financial statements: the financial scores would "
+                              "be mostly neutral. Run `ai-scanner fundamentals --liquid` first (it resumes).")
+    dev = [d for d in data.dates if d <= stats.DEV_END]
+    need = stats.SEGMENTS * stats.SEGMENT_SESSIONS
+    if len(dev) < need + engine.LOOKBACK_SESSIONS:
+        raise hc.CommandError(f"the stored history is too short: {len(dev)} sessions up to {stats.DEV_END}")
+    max_plans, trial = settings.sizing.max_candidates, None
+    kw = {"breadth_min": settings.analysis.breadth_min, "min_ranked": settings.analysis.min_ranked,
+          "progress": lambda n, total: print(f"  {n}/{total} sessions", file=sys.stderr)}
+    if args.action == "ml":
+        from ai_stock_scanner.backtest import ml
+        if not ml.PYTHON.exists():
+            raise hc.CommandError("the machine-learning environment .venv-research is missing (docs/USER_MANUAL.md, Backtest)")
+        folder = Path(settings.resolved_data_dir()) / "research"
+        ml.write_panel(data, folder, **kw)
+        info = ml.train(folder, dev[-need])
+        res, trial = ml.judge(data, folder, info, settings.sizing, max_plans, **kw)
+        variants = dict.fromkeys([*res.picks, *info["configs"]])          # every configuration counts as tried
+    else:
+        variants = engine.WEEKLY | (engine.ABLATION if args.ablation else {})
+        res = engine.run(data, variants, first=dev[-need], last=data.dates[-1], max_plans=max_plans, **kw)
+    real = None
+    if settings.scanner_db.exists():
+        c = connect(settings.scanner_db, readonly=True)
+        try:
+            real = monitor.compare_plans(c, data, settings.sizing)
+        finally:
+            c.close()
+    summary = report.build(res, data, settings.sizing, max_plans, real, trial)
+    bid = engine.save(settings, res, summary, variants, data_to=data.dates[-1], now=_now())
+    return cmd_backtest(argparse.Namespace(action="report", config=args.config)) if bid else 1
 
 
 def _app_db(settings):
@@ -135,15 +192,100 @@ def cmd_run(args) -> int:
     if not args.no_backup and r.status != "busy":
         b = bk.backup_now(settings, now)
         print(f"backup: {b.status} - {b.message}" + (f" ({b.folder})" if b.folder and b.status == "ok" else ""))
+    try:                                                       # last, so a channel can never hold up the analysis or the backup
+        from ai_stock_scanner.alerts.dispatch import dispatch
+        _print_outcomes(dispatch(settings, _now()))
+    except Exception as exc:                                   # noqa: BLE001
+        print(f"alerts: not sent ({type(exc).__name__})")
     return 0
+
+
+def _print_outcomes(outcomes) -> None:
+    for o in outcomes:
+        print(f"{o.channel}: {o.status}" + (f" ({o.detail})" if o.detail else ""))
+
+
+def _pair(channel: str) -> tuple[str, str, str]:
+    """Ask for the bot token (hidden), then wait for the owner's one-time code in a private chat. (token, chat id, bot name)"""
+    import getpass
+    import secrets
+    import time
+    from ai_stock_scanner.alerts.channels import TITLE, BotApi
+    where = "@BotFather" if channel == "telegram" else "Zalo Bot Manager"
+    token = getpass.getpass(f"Token bot {TITLE[channel]} lấy từ {where} (không hiện khi gõ): ").strip()
+    api = BotApi(channel, token)
+    name, code = api.name(), secrets.token_hex(4)
+    print(f"Token dùng được. Bot: {name}")
+    if channel == "telegram":
+        print(f"Mở https://t.me/{name} trên điện thoại và bấm Start.")
+    print(f"Trong vòng 10 phút, nhắn cho bot đúng mã này: {code}")
+    deadline, offset = time.monotonic() + 600, None
+    while time.monotonic() < deadline:
+        found, offset = api.messages(offset)
+        for m in found:
+            if secrets.compare_digest(m["text"].strip().lower().encode(), code.encode()):
+                api.messages(offset, wait_s=0) if channel == "telegram" else None     # confirm, so the code is not read again
+                return token, m["chat_id"], name
+        time.sleep(1)
+    raise hc.CommandError("không nhận được mã trong 10 phút; chưa lưu gì. Chạy lại lệnh để thử lại")
+
+
+def cmd_alerts(args) -> int:
+    from ai_stock_scanner.alerts import channels as ch
+    from ai_stock_scanner.alerts import dispatch as ds
+    settings, now = load_settings(args.config), _now()
+    if args.action in ("setup", "off", "level") and args.channel not in ch.CHANNELS:
+        raise hc.CommandError(f"name the channel: ai-scanner alerts {args.action} telegram|zalo")
+    if args.action == "setup":
+        try:
+            token, chat, _name = _pair(args.channel)
+        except ch.SendError as exc:
+            raise hc.CommandError(f"{ch.TITLE[args.channel]} từ chối hoặc không kết nối được ({exc}); chưa lưu gì") from None
+        ch.save_credentials(args.channel, token, chat)
+        ds.switch(settings, args.channel, "on", _now(), ds.DEFAULT_LEVEL if args.level is None else args.level)
+        print(f"Đã bật {ch.TITLE[args.channel]}. Chỉ gửi các cảnh báo tạo ra từ lúc này. Thử ngay: ai-scanner alerts test")
+        return 0
+    if args.action == "off":
+        ds.switch(settings, args.channel, "off", now)
+        ch.delete_credentials(args.channel)
+        print(f"Đã tắt {ch.TITLE[args.channel]} và xóa token khỏi máy.")
+        return 0
+    if args.action == "level":
+        if args.level is None:
+            raise hc.CommandError("add --level 0, 1 or 2")
+        if args.channel not in {o["channel"] for o in ds.overview(settings) if o["on"]}:
+            raise hc.CommandError(f"{args.channel} is not on")
+        ds.switch(settings, args.channel, "level", now, args.level)
+        print(f"{ch.TITLE[args.channel]}: mức chi tiết {args.level}")
+        return 0
+    if args.action == "status":
+        rows = ds.overview(settings)
+        for o in rows:
+            state = "BỊ NGẮT (token hoặc cuộc trò chuyện sai, chạy lại alerts setup)" if o["blocked"] else "bật" if o["on"] else "tắt"
+            print(f"{o['title']}: {state}; mức chi tiết {o['level']}; gửi gần nhất {o['last_sent'] or 'chưa có'} (UTC)"
+                  + (f"; lỗi gần nhất {o['last_error']}" if o["last_error"] else "")
+                  + (f"; {o['unsent_high']} cảnh báo HIGH chưa gửi được" if o["unsent_high"] else ""))
+        if not rows:
+            print("Chưa có kênh nào. Bật bằng: ai-scanner alerts setup telegram (hoặc zalo)")
+        return 0
+    if args.action == "remind":
+        state, outcomes = ds.remind(settings, now)
+        print(f"session: {state}" + ("" if outcomes else "; no reminder sent"))
+    else:
+        outcomes = ds.send_test(settings, now) if args.action == "test" else ds.dispatch(settings, now)
+        if not outcomes:
+            print("No channel is on. Set one up with: ai-scanner alerts setup telegram (or zalo)")
+    _print_outcomes(outcomes)
+    return 1 if any(o.status in ("failed", "blocked", "not_paired") for o in outcomes) else 0
 
 
 def _auto_refresh(settings, now, trigger) -> None:
     """Scheduled runs try to top up prices first, best effort: a blocked or failed refresh never stops the analysis (the
-    digest then says the prices are stale)."""
-    from ai_stock_scanner.ingest.sessions import freshness_report
+    digest then says the prices are stale). Freshness looks at the index only, so a run that stopped half-way is resumed
+    when too few liquid names have the session's price; the crawler asks only for the names still behind."""
     try:
-        if freshness_report(settings.crawl_db, now, closed_dates(settings.scanner_db)).status == "FRESH":
+        fresh = freshness_report(settings.crawl_db, now, closed_dates(settings.scanner_db))
+        if fresh.status == "FRESH" and liquid_coverage(settings, fresh.latest_bar) >= settings.analysis.coverage_min:
             return
         res = refresh(settings, now=now, trigger=trigger)
         print(f"refresh: {res.status}" + (f" ({res.error_code})" if res.error_code else ""))
@@ -219,8 +361,11 @@ def cmd_ui(args) -> int:
 
 
 def cmd_schedule(args) -> int:
-    weekly = args.task == "fundamentals"
-    name = scheduling.FUNDAMENTALS_TASK if weekly else scheduling.TASK_NAME
+    name, make = {"daily": (scheduling.TASK_NAME, scheduling.task_xml),
+                  "fundamentals": (scheduling.FUNDAMENTALS_TASK, scheduling.fundamentals_task_xml),
+                  "backtest": (scheduling.BACKTEST_TASK, scheduling.backtest_task_xml),
+                  "remind": (scheduling.REMIND_TASK, scheduling.remind_task_xml),
+                  "send": (scheduling.SEND_TASK, scheduling.send_task_xml)}[args.task]
     if args.action == "status":
         ok, detail = scheduling.task_status(name=name)
         print(f"Task '{name}': {detail}")
@@ -228,7 +373,6 @@ def cmd_schedule(args) -> int:
     exe = Path(sys.executable).with_name("ai-scanner.exe")
     if not exe.exists():
         raise hc.CommandError("ai-scanner.exe was not found next to this Python; install the package first (`pip install -e .`)")
-    make = scheduling.fundamentals_task_xml if weekly else scheduling.task_xml
     xml = make(exe, ROOT, config=args.config.resolve() if args.config else None)
     warn = scheduling.clock_warning()
     if args.out:
@@ -422,22 +566,8 @@ def _plan_and_status(settings, app, key: str):
         raise hc.CommandError(exc.args[0]) from exc
 
 
-def _latest_scan_file(settings) -> Path:
-    found = sorted((settings.resolved_data_dir() / "scans").glob("rs20_sma20_*.csv"))
-    if not found:
-        raise hc.CommandError("no scan file found in data/scans; run the baseline scan in the vnstock environment "
-                              "(scripts/scan/rs20_scan.py) or pass --file")
-    return found[-1]
-
-
 def cmd_buy(args) -> int:
     settings = load_settings(args.config)
-    if args.action == "scan":
-        path = args.file or _latest_scan_file(settings)
-        res = build_plans(settings, path, _now(), save=not args.preview)
-        print(f"scan file: {path.name}")
-        print(render_build(res))
-        return 0
     if args.action == "results":
         if not settings.scanner_db.exists():
             print("No buy plans saved.")
@@ -529,9 +659,17 @@ def build_parser() -> argparse.ArgumentParser:
                         "watchlist, candidates) through the vnstock environment; about 75 s per name")
     fu.add_argument("--config", type=Path, default=None)
     fu.add_argument("--symbols", default="", help="comma-separated names instead of the names of interest")
+    fu.add_argument("--liquid", action="store_true", help="every name that ever passed the liquidity gate since 2022, for the "
+                    "backtest (hours; stop with Ctrl+C and run it again to continue)")
     fu.add_argument("--force", action="store_true", help="also read names fetched within fundamentals.refetch_days")
     fu.add_argument("--plan", action="store_true", help="only print which names would be read")
     fu.set_defaults(func=cmd_fundamentals)
+    bt_ = sub.add_parser("backtest", help="replay the past through the candidate filter, after costs: run | report | ml")
+    bt_.add_argument("action", choices=("run", "report", "ml"), help="run: a few minutes, stored; report: show the latest one; "
+                     "ml: train the registered models and judge the best one against the filter in use (needs .venv-research)")
+    bt_.add_argument("--ablation", action="store_true", help="also leave out each factor group and rule in turn")
+    bt_.add_argument("--config", type=Path, default=None)
+    bt_.set_defaults(func=cmd_backtest)
     ru = sub.add_parser("run", help="analyse holdings, record alert events, write the digest, deliver to the inbox")
     ru.add_argument("--config", type=Path, default=None)
     ru.add_argument("--auto", action="store_true", help="scheduler mode: marks the run scheduled or catch-up")
@@ -586,12 +724,9 @@ def build_parser() -> argparse.ArgumentParser:
     i.add_argument("--allow-unknown", action="store_true")
     ts.add_parser("list")
     t.set_defaults(func=cmd_trade)
-    bu = sub.add_parser("buy", help="buy plans from the baseline scan: entry band, stop, size limit (setups for review, not orders)")
+    bu = sub.add_parser("buy", help="the buy plans `run` made: entry band, stop, size limit (setups for review, not orders)")
     bu.add_argument("--config", type=Path, default=None)
     bs = bu.add_subparsers(dest="action", required=True)
-    sc_ = bs.add_parser("scan", help="build plans from a baseline scan CSV (saved only if the data is current)")
-    sc_.add_argument("--file", type=Path, default=None, help="default: the newest data/scans/rs20_sma20_*.csv")
-    sc_.add_argument("--preview", action="store_true", help="show without saving")
     ls = bs.add_parser("list", help="open and filled plans (--all for every plan)")
     ls.add_argument("--all", action="store_true")
     sh = bs.add_parser("show")
@@ -634,10 +769,18 @@ def build_parser() -> argparse.ArgumentParser:
     sch = sub.add_parser("schedule", help="print the Windows Task Scheduler task (you register it) or query its status")
     sch.add_argument("action", choices=("xml", "status"))
     sch.add_argument("--out", type=Path, default=None, help="write the task file (UTF-16) instead of printing")
-    sch.add_argument("--task", choices=("daily", "fundamentals"), default="daily",
-                     help="daily: the end-of-day run (default); fundamentals: the weekly financial-statement read")
+    sch.add_argument("--task", choices=("daily", "fundamentals", "backtest", "remind", "send"), default="daily",
+                     help="daily: the end-of-day run (default); fundamentals: the weekly financial-statement read; "
+                          "remind: 15:00 session reminder by phone; send: 16:30 and 20:00 retry of waiting messages")
     sch.add_argument("--config", type=Path, default=None, help="settings file the scheduled run should use")
     sch.set_defaults(func=cmd_schedule)
+    al = sub.add_parser("alerts", help="phone messages through your own Telegram or Zalo bot: setup | test | status | level | send | remind | off")
+    al.add_argument("action", choices=("setup", "test", "status", "level", "send", "remind", "off"))
+    al.add_argument("channel", nargs="?", choices=("telegram", "zalo"), default=None, help="for setup, level and off")
+    al.add_argument("--level", type=int, choices=(0, 1, 2), default=None,
+                    help="0: counts only; 1: tickers and states; 2: also close, stop and entry cap (default at setup)")
+    al.add_argument("--config", type=Path, default=None)
+    al.set_defaults(func=cmd_alerts)
     d = sub.add_parser("demo", help="run the labelled synthetic demo (no credentials, no real data)")
     d.add_argument("--dir", default=None, help="demo directory (default: data/demo)")
     d.set_defaults(func=cmd_demo)
@@ -650,6 +793,6 @@ def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
     try:
         return args.func(args)
-    except (ConfigError, MigrationError, hc.CommandError, ScanFileError, bk.BackupError) as exc:
+    except (ConfigError, MigrationError, hc.CommandError, bk.BackupError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2

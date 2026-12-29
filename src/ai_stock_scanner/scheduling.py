@@ -8,52 +8,93 @@ decides from the exchange calendar and the run table whether there is anything t
 Runs only while you are logged on (InteractiveToken, no stored password); "run whether logged on or not" is refused.
 Whether the resume trigger fires on this laptop's Modern Standby is untested (ADR-005 P6): logon plus the digest's
 LATE label are the fallback.
-A second, optional task (`schedule xml --task fundamentals`) reads financial statements weekly, Saturday 09:00.
+A second, optional task (`schedule xml --task fundamentals`) reads financial statements weekly, Saturday 09:00;
+`--task backtest` re-checks the filter after it, Saturday 11:00.
 """
 from __future__ import annotations
 
 import datetime as dt
+import os
 import subprocess
 from pathlib import Path
 from xml.sax.saxutils import escape
 
 TASK_NAME = "AI Stock Scanner daily run"
 FUNDAMENTALS_TASK = "AI Stock Scanner weekly statements"
+BACKTEST_TASK = "AI Stock Scanner weekly backtest"
+REMIND_TASK = "AI Stock Scanner session reminder"
+SEND_TASK = "AI Stock Scanner alert resend"
 RESUME_QUERY = ("<QueryList><Query Id=\"0\" Path=\"System\"><Select Path=\"System\">*[System[Provider[@Name='Microsoft-Windows-"
                 "Power-Troubleshooter'] and EventID=1]]</Select></Query></QueryList>")
 
 
+def _current_user() -> str:
+    name, domain = os.environ.get("USERNAME", ""), os.environ.get("USERDOMAIN", "")
+    return f"{domain}\\{name}" if domain else name
+
+
 def task_xml(exe: Path, workdir: Path, *, config: Path | None = None, daily_at: dt.time = dt.time(15, 40),
-             first_day: dt.date | None = None) -> str:
+             first_day: dt.date | None = None, user: str | None = None) -> str:
+    user = user or _current_user()             # a logon trigger for ANY user needs administrator rights; this one does not
     start = dt.datetime.combine(first_day or dt.date.today(), daily_at).strftime("%Y-%m-%dT%H:%M:%S")
     triggers = f"""    <CalendarTrigger>
       <StartBoundary>{start}</StartBoundary>
       <Enabled>true</Enabled>
       <ScheduleByDay><DaysInterval>1</DaysInterval></ScheduleByDay>
     </CalendarTrigger>
-    <LogonTrigger><Enabled>true</Enabled></LogonTrigger>
+    <LogonTrigger><Enabled>true</Enabled><UserId>{escape(user)}</UserId></LogonTrigger>
     <EventTrigger>
       <Enabled>true</Enabled>
       <Subscription>{escape(RESUME_QUERY)}</Subscription>
     </EventTrigger>"""
     return _xml("Analyses holdings after the Vietnam close, writes the digest and a verified backup. Analysis only: it never "
-                "places an order.", triggers, "run --auto --quiet", exe, workdir, config, "PT1H")
+                "places an order.", triggers, "run --auto --quiet", exe, workdir, config, "PT2H")
 
 
 def fundamentals_task_xml(exe: Path, workdir: Path, *, config: Path | None = None, at: dt.time = dt.time(9, 0),
                           first_day: dt.date | None = None) -> str:
     """Weekly, Saturday morning (no session, no price refresh competing): `ai-scanner fundamentals` reads the statements
     that are due. A missed Saturday runs when the machine is next on (StartWhenAvailable)."""
+    return _xml("Reads the quarterly financial statements of the names of interest through vnstock (your own key). Analysis "
+                "only: it never places an order.", _saturday(at, first_day), "fundamentals", exe, workdir, config, "PT3H")
+
+
+def backtest_task_xml(exe: Path, workdir: Path, *, config: Path | None = None, at: dt.time = dt.time(11, 0),
+                      first_day: dt.date | None = None) -> str:
+    """Weekly, Saturday 11:00 (spec v6 F21.1): replays the filter on the stored data and records whether it still works."""
+    return _xml("Re-checks the stock filter on past sessions and records the result. It changes no setting and never places an order.",
+                _saturday(at, first_day), "backtest run", exe, workdir, config, "PT1H")
+
+
+def _saturday(at: dt.time, first_day: dt.date | None) -> str:
     day = first_day or dt.date.today()
     day += dt.timedelta(days=(5 - day.weekday()) % 7)
-    start = dt.datetime.combine(day, at).strftime("%Y-%m-%dT%H:%M:%S")
-    triggers = f"""    <CalendarTrigger>
-      <StartBoundary>{start}</StartBoundary>
+    return f"""    <CalendarTrigger>
+      <StartBoundary>{dt.datetime.combine(day, at).strftime("%Y-%m-%dT%H:%M:%S")}</StartBoundary>
       <Enabled>true</Enabled>
       <ScheduleByWeek><WeeksInterval>1</WeeksInterval><DaysOfWeek><Saturday /></DaysOfWeek></ScheduleByWeek>
     </CalendarTrigger>"""
-    return _xml("Reads the quarterly financial statements of the names of interest through vnstock (your own key). Analysis "
-                "only: it never places an order.", triggers, "fundamentals", exe, workdir, config, "PT3H")
+
+
+def _daily_triggers(times: tuple[dt.time, ...], first_day: dt.date | None) -> str:
+    day = first_day or dt.date.today()
+    return "\n".join(f"""    <CalendarTrigger>
+      <StartBoundary>{dt.datetime.combine(day, t).strftime("%Y-%m-%dT%H:%M:%S")}</StartBoundary>
+      <Enabled>true</Enabled>
+      <ScheduleByDay><DaysInterval>1</DaysInterval></ScheduleByDay>
+    </CalendarTrigger>""" for t in times)
+
+
+def remind_task_xml(exe: Path, workdir: Path, *, config: Path | None = None, first_day: dt.date | None = None) -> str:
+    """Daily 15:00 (spec v4 F14): the command itself stays silent unless the price source's session is ending or over."""
+    return _xml("Reminds you by phone when the price source's session has ended or is about to. It never places an order.",
+                _daily_triggers((dt.time(15, 0),), first_day), "alerts remind", exe, workdir, config, "PT5M")
+
+
+def send_task_xml(exe: Path, workdir: Path, *, config: Path | None = None, first_day: dt.date | None = None) -> str:
+    """Daily 16:30 and 20:00 (spec v4 F12.6): retries messages that could not be sent; nothing waiting = no message."""
+    return _xml("Sends alert messages that are still waiting. It analyses nothing and never places an order.",
+                _daily_triggers((dt.time(16, 30), dt.time(20, 0)), first_day), "alerts send", exe, workdir, config, "PT5M")
 
 
 def _xml(description: str, triggers: str, args: str, exe: Path, workdir: Path, config: Path | None, limit: str) -> str:
