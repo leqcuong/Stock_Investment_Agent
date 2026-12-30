@@ -117,7 +117,7 @@ TEMPLATES: tuple[Template, ...] = (
     Template("R08", "risk", lambda c: _has(c, "ret_5") and c.m["ret_5"] <= -0.10,
              lambda c: f"Giảm {pct(-c.m['ret_5'], sign=False)} trong 5 phiên."),
     Template("R09", "risk", lambda c: c.mk.get("state") == "WEAKER",
-             lambda c: f"Bối cảnh thị trường WEAKER: VNINDEX dưới SMA50 và chỉ {_breadth(c)} mã đủ điều kiện đóng cửa trên SMA20."),
+             lambda c: f"Thị trường yếu: VNINDEX dưới SMA50 và chỉ {_breadth(c)} mã đủ điều kiện đóng cửa trên SMA20."),
     Template("R10", "risk", lambda c: any(x in RISK_TEXT for x in _v(c, "risks") or ()),
              lambda c: "Rủi ro cần xem (không dùng để loại mã): " + "; ".join(RISK_TEXT[x] for x in c.m["risks"] if x in RISK_TEXT) + "."),
     # ---- trend
@@ -155,9 +155,9 @@ TEMPLATES: tuple[Template, ...] = (
     Template("S06", "strength", lambda c: _has(c, "rsi14") and c.m["rsi14"] <= 30,
              lambda c: f"RSI14 {num(c.m['rsi14'], 0)}: vùng thấp (từ 30 trở xuống); chỉ mô tả, không phải tín hiệu."),
     Template("S08", "strength", lambda c: c.mk.get("state") == "STRONGER",
-             lambda c: f"Bối cảnh thị trường STRONGER: VNINDEX trên SMA50 và {_breadth(c)} mã đủ điều kiện đóng cửa trên SMA20."),
+             lambda c: f"Thị trường mạnh: VNINDEX trên SMA50 và {_breadth(c)} mã đủ điều kiện đóng cửa trên SMA20."),
     Template("S09", "strength", lambda c: c.mk.get("state") == "MIXED",
-             lambda c: f"Bối cảnh thị trường MIXED: VNINDEX {'trên' if c.mk.get('vnindex_above_sma50') else 'dưới'} SMA50, "
+             lambda c: f"Thị trường lẫn lộn: VNINDEX {'trên' if c.mk.get('vnindex_above_sma50') else 'dưới'} SMA50, "
                        f"{_breadth(c)} mã đủ điều kiện đóng cửa trên SMA20."),
     # ---- volatility and liquidity
     Template("V01", "volatility", lambda c: _has(c, "atr14_pct") and c.m["atr14_pct"] > c.t["atr_hi"],
@@ -216,7 +216,6 @@ TEMPLATES: tuple[Template, ...] = (
     Template("D05", "data", lambda c: "FIN_UNKNOWN" in (_v(c, "flags") or ()),
              lambda c: "Chưa có báo cáo tài chính còn hiệu lực: chưa kiểm được lỗ và vốn chủ âm."),
 )
-CODES = tuple(t.code for t in TEMPLATES)
 
 
 def comments(c: Ctx) -> list[dict]:
@@ -246,7 +245,7 @@ def checklist(c: Ctx) -> list[dict]:
         {"id": "C5", "label": "Phiên gần nhất không đóng cửa ở giá trần",
          "ok": None if m.get("at_ceiling") is None else not m["at_ceiling"]},
         {"id": "C6", "label": f"Dữ liệu mới tới phiên {vn_date(c.expected)}", "ok": m.get("d") == c.expected},
-        {"id": "C7", "label": "Thị trường không ở trạng thái WEAKER (EXPERIMENTAL)",
+        {"id": "C7", "label": "Thị trường không yếu (EXPERIMENTAL)",
          "ok": None if st in (None, "UNKNOWN") else st != "WEAKER"},
     ]
 

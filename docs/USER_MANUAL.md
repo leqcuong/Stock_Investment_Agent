@@ -29,7 +29,10 @@ Three limits to keep in mind every day:
 | Backtest of the filter, weekly status, machine-learning trial (`backtest ...`) | **Works** once the statements are downloaded (section 5g) |
 | Verified backups, restore drill, restore (`backup ...`) | **Works**: copies go to a folder you choose (section 11) |
 | Automatic daily run (Windows Task Scheduler) | **Ready to register**: the tool prints the task, you register it (section 5d). Not registered until you do it |
-| Screens in your browser: Board, Overview, Holdings, Buy plans, Kiểm nghiệm, Inbox, Journal, System (`ui`) | **Works** on this computer only (section 5e) |
+| Screens in your browser, in Vietnamese (`ui`): *Bàn theo dõi* (the desk), *Tín hiệu*, *Thị trường*, and *Sổ của tôi* (your records) | **Works** on this computer only (section 5e) |
+| Price signals on the chart, with what each one was followed by in the past | **Works**; they describe, and none has shown an edge (section 5h) |
+| Statement score out of 10, strengths and weaknesses | **Works** for names whose statements were read (section 5i) |
+| Paragraphs written by AI from the statement score | **Off** until you switch them on: they send data out and cost money (section 5i) |
 
 ## 3. Opening the tool
 
@@ -174,18 +177,18 @@ What to expect:
 - **Market snapshot.** Each `run` also computes, for every active ordinary stock on HOSE, HNX and UPCoM (plus anything you hold or have a plan for): trend (SMA20/50/200), RS20 percentile against VNINDEX, the risk notes, ATR14, 20-session median turnover, RSI14 and MACD (descriptive only), next-session ceiling and floor, a set of coded comments and the checklist C1–C7. It is stored with the run, so `analyze` and the screens show exactly what the digest saw; nothing is recomputed on demand. "x/7" describes; it is not a score and nothing is sorted by it. When prices are behind, every comment ends with "(dữ liệu ngày …)".
 - **Watchlist.** Each `run` gives every watched ticker one state (EXPERIMENTAL rules): `ENTRY_SETUP` (close above SMA20 and RS20 percentile at or above 90), `WEAKENING` (it was a setup in the previous session, or the close just crossed below SMA20), `WAIT`, `INSUFFICIENT_DATA` (no price, stale prices or not ranked), or `HELD` (you own it: the holdings rules apply instead). A new `ENTRY_SETUP`, and `WEAKENING` after a setup, raise a MEDIUM alert; other changes appear in the digest's WATCHLIST section only. Watching is not owning: a watched name never shows a quantity to sell. Running twice in a session gives the same states and no new alert.
 - **Market scan.** Each `run` also ranks the market with the filter `RS20-SMA20` and, when the ranking can be trusted, builds the buy plans for you (section 5c). *Candidates* (Ứng viên) meet C1 (close above SMA20) and C2 (RS20 percentile at or above 90); plans are made for at most 5 of them, highest RS20 first. **Risk notes** (shown as a comment and in the plan; they never drop a name): parent profit of the last four quarters not positive (`X1_LOSS`), equity not positive (`X2_NEG_EQUITY`), ATR14 above 12% (`X3_VOLATILE`), the signal day closed at the ceiling (`X4_CEILING`), close more than 4 × ATR14 above SMA20 (`X5_EXTENDED`). A name without usable statements is flagged. *Near* (Gần đạt) names miss exactly one of the two (EXPERIMENTAL: a percentile within `near_pct_band` points of 90, or a close below SMA20); they are for looking at, never planned. No plan is made when the prices are behind the session, when fewer than `coverage_min` (80%) of the liquid names have a price for the session (`PARTIAL_RANKING`, with the exact counts), or when too few names can be ranked. `NO_CANDIDATES` is a valid result, not a market call. The digest's section 2 says which case applied. UPCoM names carry the note "ngoài phạm vi mô phỏng khớp lệnh": the fill rules were not checked for UPCoM. Running twice in a session never duplicates a plan.
-- **Plan results.** When a plan reaches its time exit (t+11), `run` stores once what it would have returned: bought at the entry session's open, sold at the exit session's open, after the placeholder costs, plus whether a close touched the stop. Skipped plans are measured too (`NOT_FILLED`: the open was above the cap), so you can judge the skip rule. `ENTRY_UNOBSERVED` (no bar on the entry day) and `CA_UNRESOLVED` (the price history was replaced by `refresh --rebase` on or after the signal day, so its prices no longer match the plan's) have no return. See them per week with `ai-scanner buy results` or in the board's last group, *Kết quả kế hoạch*. It is always a **small sample**: a few weeks of plans prove nothing about the rule.
+- **Plan results.** When a plan reaches its time exit (t+11), `run` stores once what it would have returned: bought at the entry session's open, sold at the exit session's open, after the placeholder costs, plus whether a close touched the stop. Skipped plans are measured too (`NOT_FILLED`: the open was above the cap), so you can judge the skip rule. `ENTRY_UNOBSERVED` (no bar on the entry day) and `CA_UNRESOLVED` (the price history was replaced by `refresh --rebase` on or after the signal day, so its prices no longer match the plan's) have no return. See them per week with `ai-scanner buy results` or in the desk's last group, *Kết quả kế hoạch*. It is always a **small sample**: a few weeks of plans prove nothing about the rule.
 - **Financial statements (optional, weekly).** `ai-scanner fundamentals` reads the quarterly income statement, balance sheet and cash flow, plus the source's annual ratios, of the names that matter to you: held names first, then open buy setups, the watchlist, the latest scan's *Ứng viên* and *Gần đạt*, then the other ranked names, the longest unread first (at most `fundamentals.max_symbols`, 100, about 75 seconds each, so up to about two hours; the rest follow the next Saturday). A name read within `fundamentals.refetch_days` (7) is skipped; `--force` reads it again, `--symbols FPT,VCB` reads just those, `--liquid` reads every name that ever passed the liquidity gate since 2022 (for the backtest; about 400 names, 7 to 8 hours, and running it again continues where it stopped), `--plan` only lists what would be read. Each read also stores the name's corporate events (dividends, bonus shares, rights). It needs `fundamentals.source: fhsc` in your settings (or `AIS_FUNDAMENTALS__SOURCE=fhsc`) and your FHSC Open API key stored with `vnstock keys set fhsc` **in your own terminal** (the tool never sees the key). Every value is kept with the date it was first seen, so a restated quarter keeps both numbers. If the key has expired the run stops (`blocked`), the numbers already stored stay, with the date they were read. A statement read never holds up the daily refresh or `run`. The numbers are shown in the Board's *Tài chính* tab and by `analyze`; A loss over four quarters or negative equity keeps a name out of the candidates (see *Market scan*); beyond that the numbers describe the company and never rank it or raise an alert.
-- **Key expiry.** FHSC keys last 30 days. When `fundamentals.source` is set, System shows how many days are left; from `fundamentals.key_warn_days` (5) days before, the Board and the digest remind you to create a new key on the FHSC site and store it with `vnstock keys set fhsc`.
-- **Adjusted history of a name you hold.** When `refresh --rebase` replaced the price history of a name you hold, on or after the day of your oldest open lot (a dividend, bonus shares or a split), the Board, Holdings and the digest say so: the chart and the mark are now adjusted, **your recorded cost is not**, so P&L and the distance to your stop mix the two. Check the corporate action, update your stop if needed, then press **Đã xem / Seen**. The warning comes back if the history is replaced again.
-- **Market context** in the digest (STRONGER / WEAKER / MIXED: VNINDEX against its SMA50, and the share of eligible names above their SMA20) is observational and EXPERIMENTAL. It never blocks a buy plan: when the market is `WEAKER` or its state is unknown, the digest, the Board and each new plan carry a warning. Thresholds are under `analysis:` in the settings file.
+- **Key expiry.** FHSC keys last 30 days. When `fundamentals.source` is set, *Hệ thống* shows how many days are left; from `fundamentals.key_warn_days` (5) days before, the desk and the digest remind you to create a new key on the FHSC site and store it with `vnstock keys set fhsc`.
+- **Adjusted history of a name you hold.** When `refresh --rebase` replaced the price history of a name you hold, on or after the day of your oldest open lot (a dividend, bonus shares or a split), the desk, *Vị thế* and the digest say so: the chart and the mark are now adjusted, **your recorded cost is not**, so P&L and the distance to your stop mix the two. Check the corporate action, update your stop if needed, then press **Đã xem**. The warning comes back if the history is replaced again.
+- **Market context** in the digest (STRONGER / WEAKER / MIXED: VNINDEX against its SMA50, and the share of eligible names above their SMA20) is observational and EXPERIMENTAL. It never blocks a buy plan: when the market is `WEAKER` or its state is unknown, the digest, the desk and each new plan carry a warning. Thresholds are under `analysis:` in the settings file.
 - **A normal `run` also makes a verified backup** (skipped if one was made in the last hour; `--no-backup` turns it off).
 
 ## 5c. Buying: plans, size limits and recording the fill
 
 A **buy plan** is a *conditional setup for you to review*. It is not an order and not advice. It comes from the filter `RS20-SMA20` (20-day return against VNINDEX, percentile at least 90, close above its 20-day average; at most 5 names, highest RS20 first). The ranking is an observation from a fixed rule; neither the research nor the backtest (section 5g) has shown that it beats the average stock after costs. Every plan lists reasons *not* to act.
 
-**Usually nothing to do:** the daily `ai-scanner run` ranks the market and saves the plans when the data is current (section 5b, Market scan). Read them on the Board, on *Buy plans* or with `ai-scanner buy list`.
+**Usually nothing to do:** the daily `ai-scanner run` ranks the market and saves the plans when the data is current (section 5b, Market scan). Read them on the desk, on *Kế hoạch mua* or with `ai-scanner buy list`.
 
 Each plan shows: the entry session (the next trading day), the **limit cap** (1.02 x the signal close, rounded down to the tick, inside the exchange band), the band, a **default stop** (the cap minus 2 x ATR%, between 3% and 12% - **experimental**, replace it if you have a better level), the time-exit date, and the **size limit**.
 
@@ -258,23 +261,32 @@ It opens `http://127.0.0.1:8765/board`. The address works **only on this compute
 
 | Screen | What it is for |
 |---|---|
-| **Board** (Bảng quyết định, Vietnamese) | Groups on the left (positions needing review always first, then held, buy setups, the market scan: Ứng viên, Gần đạt and Theo ngành, the watchlist, data needing attention, every stock), the group's list on the right (price, day change, RS20 percentile, distance to SMA20, ATR14, 20-day median turnover, checklist x/7, short comment), and the selected stock below: chart (candles, SMA20/50/200, volume, dashed lines for the plan's entry cap and stop, your cost and stop, next session's ceiling and floor, buy/sell markers, RSI14 and MACD panes on request), comments by block (risk first) and the checklist C1–C7. Everything comes from the latest `run`; the page computes nothing. The address keeps the group and stock (`/board?g=holding&t=FPT`), so a bookmark reopens the same view. Columns sort by clicking their header; x/7 and the comment cannot be sorted on purpose. *Theo ngành* lists the ICB level-2 sectors of the ranked names (count, median RS20; "không đủ mã" below 5 names; the counts add up to the ranked total); click one for its stocks. **Layout (dark theme):** index cards with a 30-session line and the day's advancers / unchanged / decliners on top; groups on the left; the list and the selected stock in the middle (price, reference, next session's ceiling and floor, open/high/low, volume, value, 52-week range; chart with Ngày/Tuần (daily or weekly bars), SMA20/50/200 on/off and a price legend under the cursor; tabs *Nhận xét & 7 tiêu chí*, *Tổng quan* and *Tài chính*, kept in the address as `&tab=ov` or `&tab=fin`); on the right the day's biggest gainers, decliners and traded value **among liquid names only** (20-day median turnover of 10 bn VND or more) and the sectors' median RS20 as bars. On a narrow window the right column moves below. *Tài chính* shows the latest quarter and the day it was read, revenue and parent profit for 8 quarters, and metrics M01–M21: a value or "—" with the reason it is missing (never 0); P/E and P/B only at the latest price |
-| **Overview** | Start here. Red banner if prices are stale; the backup line; **holdings needing review first**; open buy setups; unread alerts; the latest digest |
-| **Holdings** | Every open position (state, cost, mark, stop distance, sellable quantity), a details panel per position, and forms to record a trade, save a stop, and enter your broker's figures |
-| **Buy plans** | Saved plans and their status. Open one to read the reasons not to act, **record your fill**, or record that you skipped (gap up) or cancelled |
-| **Kiểm nghiệm** (Vietnamese) | Whether the filter still works: the latest status, the newest backtest report and the earlier runs (section 5g) |
-| **Inbox** | Alerts, HIGH first. Acknowledge hides an item; it never deletes it |
-| **Journal** | Add a note about why you acted; all trades (void a mistake with a reason, the record stays); the watchlist |
-| **System** | **Running now** (a refresh in progress, or a financial-statement read: names read of those planned: symbols fetched of those planned, failures, histories replaced or refused, time left at the current pace; the page reloads every 30 seconds while something runs), data freshness, the data source's session and the statement source's key expiry, backup status with **Back up now** and **Run restore drill**, scheduler check, and which settings are in effect |
+| **Bàn theo dõi** (`/board`) | The desk, three panes side by side. **Left:** size filter (click the gold one again for every size; by mean traded value: *Lớn* from 20 bn VND a session, *Vừa* from 2 bn, *Bé* from 0.5 bn, *Khác*), the group (folded: positions needing review, today's signals, held, buy setups, the market scan, sectors, the watchlist, data needing attention, every stock) and its names with price, change and today's signal. **Middle:** the selected stock: price, drawing tools, chart. **Right** (the button at the end of the tabs folds it away): what is known about the company, in five tabs: *Hồ sơ* (statement score, section 5i, the sector's wind, the stock against VN-Index, strong and weak points), *Tín hiệu* (its latest signals and their past results, section 5h), *Nhận xét* (comments, risk first, and the checklist C1–C7), *Kỹ thuật* (session prices, next session's ceiling and floor, technical figures), *Tài chính* (8 quarters and M01–M21: a value, or "—" with the reason, never 0). Red warnings always stay on top; the others fold into one line. The bottom line shows the age of the data and the surroundings (foreign flow, S&P 500, Brent, DXY) |
+| **Tín hiệu** (`/signals`) | The same groups as a full table: venue, RS20 percentile, distance to SMA20, ATR14, 20-day median turnover, signal, x/7 and the first comment. Click a header to sort; x/7 and the comment cannot be sorted on purpose |
+| **Thị trường** (`/market`) | The day at a glance, end-of-day figures only. **Left:** the four indices (60 sessions), how many names rose and fell (30 sessions), the sectors' median RS20. **Middle:** the heat map: one tile per name, larger = more traded, grouped by sector; click a tile for its chart, a sector for its names. Below it, what foreign investors bought and sold. **Right:** VN-Index volume, the movers **among liquid names only** (10 bn VND or more), your watchlist. **Bottom:** the sector table and the world: Asian and US indices, gold, oil, dollar, each with its own date. It counts only the names whose price was downloaded, and says how many. Nothing here changes the ranking or the plans |
+| **Sổ của tôi › Vị thế** | What needs a look, the value and the unrealised result, every open position, and the forms to record a trade, save a stop, and enter your broker's figures. The six pages of *Sổ của tôi* have their own menu at the top |
+| **› Kế hoạch mua** | Saved plans by entry session, with their status and how far the stop is below the highest entry price. Open one to read the reasons not to act, **record your fill**, or record that you skipped or cancelled |
+| **› Kiểm nghiệm** | Whether the filter still works, the newest report as tables (a bar that crosses the middle line means "not proven"), its full text, and the earlier runs (section 5g) |
+| **› Hộp thư** | Alerts, the important ones first, in Vietnamese with the original record folded; the latest digest at the bottom. *Đã đọc* hides an item; it never deletes it |
+| **› Nhật ký** | Notes about why you acted; all trades (void a mistake with a reason, the record stays); the watchlist |
+| **› Hệ thống** | One word per part that can stop the daily run (prices, session, statement key, phone, backup), what is running now (reloads every 30 seconds), backup and restore drill, the scheduler check, the settings in effect |
+
+**Units.** The desk, *Tín hiệu* and *Thị trường* show prices in **thousand VND** (9,10 = 9.100 đồng). Buy plans, the forms and your records stay in VND.
+
+**The chart.** It opens on three months of daily candles with EMA10 and EMA20, volume, and a strip at the bottom that is green while the close is above EMA20. The menu *Hiển thị* holds the rest: 3 months to everything, weekly candles, SMA20/50/200, RSI14, MACD, the next session's ceiling and floor. The browser remembers these choices. Dotted lines: your plan or position (entry cap, cost, stop, target); without one, two reference levels (*Mốc EMA20*, *Mốc sai*). *Lỏng / Vừa / Chặt* chooses how many signal labels are drawn (section 5h); a signal that repeats within 5 candles gets an arrow without a name. **Drawing** (the icons left of the chart): cursor, trend line (two clicks), ray to the right (two clicks), horizontal line, vertical line, eraser (click near a drawing), delete all; Esc cancels. Drawings are kept in this browser only, per ticker, and are not in the backup. After a dividend or split the prices are re-adjusted and old drawings no longer fit: delete them.
+
+**Keys:** `/` find a ticker, `↑` `↓` previous and next name, `1` `2` `3` the three main pages.
+
+The address holds the whole view (`/board?g=holding&t=FPT&tab=fin`), so a bookmark reopens it. The blocks in typewriter font (a plan, the digest, an alert) are the command line's own reports, mostly in English.
 
 Good to know:
 
-- The screens show what is on disk. They do **not** refresh prices; while the data source is blocked the Overview says so. When the prices are behind, the Board shows a red banner and every comment carries the data date.
-- The Board's top bar shows when the data source's session ends (TCBS opens one a day with the Smart OTP). Under `vnstock.session_warn_hours` (2 hours) it warns; once expired a red banner says so. Open a new session in your own terminal with `vnstock auth tcbs`: the OTP is never typed into this tool. The tool reads only whether the session is valid and when it ends, never the key; it checks at most every 5 minutes.
-- The Board is the only screen with a script (it draws the chart). If the chart stays empty, the rest of the page still works.
+- The screens show what is on disk. They do **not** refresh prices; while the data source is blocked *Hệ thống* says so. When the prices are behind, the desk shows a red banner and every comment carries the data date.
+- The desk's bottom line shows when the data source's session ends (TCBS opens one a day with the Smart OTP). Under `vnstock.session_warn_hours` (2 hours) it warns; once expired a red banner says so. Open a new session in your own terminal with `vnstock auth tcbs`: the OTP is never typed into this tool. The tool reads only whether the session is valid and when it ends, never the key; it checks at most every 5 minutes.
+- Only the desk, *Tín hiệu* and *Thị trường* use a script (the chart and the keys). Without it everything else still works.
 - **Restoring from a backup is not on the screen** on purpose (it replaces your records); use `ai-scanner backup restore --apply`.
-- Only one person on one computer is assumed: there is no login. Do not expose the port with a tunnel or port forwarding.
-- If the page says "Missing or wrong form token", the tool was restarted: reload the page and submit again.
+- Only one person on one computer is assumed: there is no login. Do not expose the port with a public tunnel or port forwarding. To look at the screens from your own phone (view only), see [HUONG_DAN_XEM_TREN_DIEN_THOAI.md](HUONG_DAN_XEM_TREN_DIEN_THOAI.md).
+- If the page says "Thiếu hoặc sai mã của biểu mẫu", the tool was restarted: reload the page and submit again.
 - If port 8765 is busy, use `--port 8800` (or another free port).
 
 ## 5f. Alerts on your phone (Telegram, Zalo)
@@ -284,7 +296,7 @@ Step-by-step guide in Vietnamese: [HUONG_DAN_CANH_BAO_DIEN_THOAI.md](HUONG_DAN_C
 - Set up your own bot with `ai-scanner alerts setup telegram` (or `zalo`) in your own terminal. The token and chat id go to Windows Credential Manager, nowhere else.
 - After each `run`, every channel that is on gets **at most one message**, also on a quiet day. No message by the evening means the run did not happen or the message could not be sent.
 - A message whose first line says `[CẦN BẠN XỬ LÝ]` has stale prices or a blocked source: do not use its results.
-- Detail levels: 0 counts only; 1 tickers and states; 2 (default) also close, stop and entry cap. Quantities, cost, P&L and equity are never sent. Levels 1 and 2 put data derived from TCBS prices on Telegram's or Zalo's servers: see `docs/THIRD_PARTY.md`.
+- Detail levels: 0 counts only; 1 tickers and states; 2 (default) also close, stop and entry cap. The message also names the day's price signals: those of your held and watched names, then up to 6 names per signal, each line with its past result. Quantities, cost, P&L and equity are never sent. Levels 1 and 2 put data derived from TCBS prices on Telegram's or Zalo's servers: see `docs/THIRD_PARTY.md`.
 - `alerts remind` (task `remind`, 15:00) writes only when the price source's session has ended or ends before 17:00. `alerts send` (task `send`, 16:30 and 20:00) retries messages that failed.
 - The channels only send. Nothing you write to the bot is acted on.
 
@@ -299,11 +311,50 @@ How to read the report (also on the *Kiểm nghiệm* screen):
 - **Three periods, never mixed:** *phát triển* (to 2025-10-30, where the rules were judged), *đã xem* (to 2026-11-05, already looked at in the research, so not new evidence) and *mới* (from 2026-11-06, the only new evidence; it is short for now).
 - **Known limits:** past statements are the restated ones with an estimated publication date, sectors and exchanges are today's, fees are placeholders.
 
-**Status of the method in use**, from the last 126 sessions whose plans have been sold: `ĐẠT` (the whole 95% range is above 0), `CHƯA ĐỦ BẰNG CHỨNG` (not shown either way) or `SUY GIẢM` (the whole range is below 0, or the fall from the top is more than 1.5 times the worst of the development period). The digest carries it every day; `SUY GIẢM` also shows a red banner on the Board. **The tool never changes the filter by itself.** To leave `SUY GIẢM`, both causes must end: the 95% range of the excess must reach 0 again, and the fall inside the 126-session window must be smaller than the alarm level. Only new sessions can do that. The report also compares the plans that were really made with the simulation of the same plans; a large gap means the simulation is wrong, not the market.
+**Status of the method in use**, from the last 126 sessions whose plans have been sold: `ĐẠT` (the whole 95% range is above 0), `CHƯA ĐỦ BẰNG CHỨNG` (not shown either way) or `SUY GIẢM` (the whole range is below 0, or the fall from the top is more than 1.5 times the worst of the development period). The digest carries it every day; `SUY GIẢM` also shows a red banner on the desk. **The tool never changes the filter by itself.** To leave `SUY GIẢM`, both causes must end: the 95% range of the excess must reach 0 again, and the fall inside the 126-session window must be smaller than the alarm level. Only new sessions can do that. The report also compares the plans that were really made with the simulation of the same plans; a large gap means the simulation is wrong, not the market.
 
 **What the first run said (2026-12-29).** A new score from technical, sector and financial factors (`MF-v1`) did worse than RS20 and was not adopted. RS20 itself is *not shown* to beat the average eligible stock: about the same before October 2025, clearly worse in the year after. Five risk exclusions did not raise the return or reduce the largest fall either, so the owner turned them into notes. Figures and reasons: [ADR-013](adr/ADR-013-filter-rs20-x1.md), [ADR-014](adr/ADR-014-exclusions-only-noted.md). Read the candidates as a short list to study, not as a reason to buy.
 
 `ai-scanner backtest ml` trains seven fixed models (three ridge regressions, four small LightGBM ones) on the past of each period only and judges the best against the filter in use. It needs a separate Python environment, once: `py -3.13 -m venv .venv-research`, then `.venv-research\Scripts\pip install lightgbm numpy scipy`.
+
+## 5h. Price signals
+
+A label on the chart says what happened at one session's close. One label per session, the most important first.
+
+| Label | It means |
+|---|---|
+| **Vượt EMA20** / **Mất EMA20** | The close crossed above / below EMA20 |
+| **Vượt đỉnh 20** | The close is above every price of the 20 sessions before, with EMA10 above EMA20 |
+| **Về EMA10** | In a rising trend the price fell back to EMA10 and closed higher |
+| **Dưới EMA10** | The close fell below EMA10 but is still above EMA20 |
+| **Bật từ đáy** | Still below EMA20: it touched the 20-session low and closed higher, in the upper part of the bar |
+| **Thủng đáy bật** | The close is below the low of the latest *Bật từ đáy*: that bounce failed |
+| **Tăng nóng** | The close has just gone more than 15% above EMA20 |
+
+*Lỏng* draws all of them. *Vừa* keeps a rising signal only when the volume was 1.5 times the mean of the 20 sessions before. *Chặt* also needs EMA10 above EMA20. Falling signals are always drawn.
+
+**A label is not a reason to buy.** `backtest run` measures each of them on HOSE with the same rules as the filter (bought at the next open, sold ten sessions later). **No signal has shown an edge.** Two rising ones were *worse* than the average eligible stock: *Bật từ đáy* (−1.2 points, 2,270 times) and *Về EMA10* with volume (−0.8 points, 1,744 times). A green label with volume looks convincing; the figures say otherwise. That is why every label is shown with its past result, and why signals enter neither the ranking nor the buy plans. Details: [ADR-015](adr/ADR-015-price-signals-describe-only.md).
+
+`ai-scanner backtest signals --since 2015-04-01` measures the same signals before October 2022, where no rule was chosen. It needs the older prices, downloaded once (hours, resumable; needs the day's TCBS session):
+
+```powershell
+& "$HOME\.venv\Scripts\python.exe" -X utf8 scripts\backfill\backfill.py run --phase daily --tiers 0,1,2,4 --source tcbs --since 2015-01-01
+```
+
+Older rows are added only when their prices join the stored ones on the same basis; otherwise the name is refused and listed.
+
+## 5i. The statement score and the AI paragraph
+
+*Hồ sơ* asks ten yes/no questions about the newest statements (is it profitable, does profit grow, ROE, cash flow, debt, valuation against the sector; banks have their own ten, securities companies and insurers six). Each answer shows its figure and its quarter. A question without a figure is left out and the rest is scaled to 10; with too few there is no score. From 6 *Khá*, from 4 *Trung bình*, below *Yếu*. The thresholds are EXPERIMENTAL and **the score is not in the filter**: a filter with these figures was tested (`MF-v1`) and did worse. *Cần kiểm chứng* lists what the figures cannot settle; for banks the source has no bad-debt figures.
+
+**AI paragraphs (off by default).** Claude can turn the answers into 3 to 5 plain sentences. Before you switch it on:
+
+- **What leaves your computer:** the ticker, its sector and the score sentences, for held, planned, watched and scanned names. Never quantities, cost, equity or plans. The list of tickers asked for can still hint at what you follow.
+- **Terms:** the sentences contain figures derived from FHSC statements. FHSC's terms do not allow distribution without written consent: see `docs/THIRD_PARTY.md`. This is your decision.
+- **Anthropic keeps the requests for 30 days** (the model used requires it), and each paragraph costs money on your Console account. When the model declines a request, another Claude model may answer instead.
+- **What is checked:** a paragraph with a number that was not sent, or with a word of advice, is thrown away. The reasoning is not checked: read it as a draft.
+
+To use it: `.venv\Scripts\pip install -e ".[ai]"`, sign in from your own terminal (`ant auth login`, or set `ANTHROPIC_API_KEY`; never in the config file), set `ai.enabled: true`, then `ai-scanner ai-notes`. After that the weekly `fundamentals` run writes the missing ones, at most `ai.max_symbols` (20) at a time. A paragraph lasts until the company's figures change. They are in `data\ai_notes.json`; delete the file to remove them.
 
 ## 6. The settlement rule (why shares are "not sellable yet")
 
@@ -355,7 +406,7 @@ ais refresh           # try to top up prices (see below)
 
 `refresh` runs the price downloader in its own environment, from the source in `vnstock.source`. If it says `blocked`, the source needs you (for TCBS usually the daily OTP: `vnstock auth tcbs` in your own terminal); the last good prices are kept.
 
-By default a refresh covers the indices, your watchlist, the names you hold, open buy plans and **every liquid name** (median turnover of 3 billion VND or more over 20 sessions): about 190 names, **about 30 minutes**. This is what the 15:40 run reads, so its digest arrives at about 16:15. If it is interrupted, the next `run --auto` (at logon or on resume) continues with the names still behind. `--symbols FPT,VCB` reads only those plus the indices and your watchlist; `--all` downloads every live stock and takes **about 4 hours**: do it at a weekend, so names that are becoming liquid are noticed. The downloader waits 10 seconds between calls on purpose.
+By default a refresh covers the indices, your watchlist, the names you hold, open buy plans and **every liquid name** (mean traded value of 2 billion VND or more over 20 sessions): about 215 names, **about 36 minutes**. This is what the 15:40 run reads, so its digest arrives at about 16:20. With `fundamentals.source` set it ends with four calls to FHSC for the surroundings (foreign flow of VN-Index, S&P 500, Brent, DXY); if they fail, the old figures stay with their date. If it is interrupted, the next `run --auto` (at logon or on resume) continues with the names still behind. `--symbols FPT,VCB` reads only those plus the indices and your watchlist; `--all` downloads every live stock and takes **about 4 hours**: do it at a weekend, so names that are becoming liquid are noticed. The downloader waits 10 seconds between calls on purpose.
 
 ## 9. Troubleshooting
 
@@ -401,6 +452,9 @@ fundamentals:                # optional: quarterly financial statements (section
   max_symbols: 100
   refetch_days: 7
   key_warn_days: 5
+ai:                          # paragraphs written by Claude; off by default (section 5i)
+  enabled: false
+  max_symbols: 20
 backup:
   dir: E:\Backups\ai-scanner     # another drive or a synced folder (default: data\backups, same drive)
   keep: 14
@@ -440,7 +494,7 @@ Nothing is sent anywhere: no account, no cloud, no broker login. Do not paste an
 ## 12. Known limits
 
 - **SQLite build** on this machine predates a fix for a rare database-corruption bug. The design (one writer per file) lowers the risk; do not run two copies of the tool writing at once.
-- **Corporate actions** on holdings are not applied automatically; the Board, Holdings and the digest warn when the price history of a held name was replaced after you bought it.
+- **Corporate actions** on holdings are not applied automatically; the desk, *Vị thế* and the digest warn when the price history of a held name was replaced after you bought it.
 - **Financial statements** come from FHSC through vnstock for the key holder's own use; they are not redistributed (`docs/THIRD_PARTY.md`). Free cash flow, EV/EBITDA and interest cover cannot be computed (the lines are not published separately); bank, insurer and securities-firm statements use their own templates, so gross, operating and net margins and the current ratio are not shown for them. EPS is the source's, not restated for bonus shares; when the derived share count moves more than 2% in four quarters the tool recomputes it and says so.
 - **Prices are adjusted-only** and unverified against raw prices.
 - **Recorded trades use only the fee and tax you enter.** The *size limit* uses placeholder rates (0.15% each way, 0.1% sale tax) that you should replace with your broker's tariff; the sale-tax rate is unverified.
@@ -479,6 +533,8 @@ Nothing is sent anywhere: no account, no cloud, no broker login. Do not paste an
 | `calendar-sync` | Rebuild the exchange calendar |
 | `fundamentals [--symbols A,B \| --liquid] [--force] [--plan]` | Read quarterly financial statements of the names of interest through the vnstock environment (needs `fundamentals.source` and your key) |
 | `backtest run [--ablation]` / `backtest report` | Replay the past through the candidate filter after costs, and show the latest result (a few minutes; changes no plan, alert or setting) |
+| `backtest signals [--since D]` | Measure the price signals before October 2022 (needs the older prices; printed, not stored; section 5h) |
+| `ai-notes [--symbols A,B]` | Let Claude write the missing paragraphs (off by default, costs money; section 5i) |
 | `backtest ml` | Train the seven registered models and judge the best against the filter in use (needs `.venv-research`; section 5g) |
 | `refresh [--symbols A,B] [--all] [--rebase]` | Download newer prices through the vnstock environment (`--rebase`: accept a re-adjusted history; the old rows are archived) |
 | `demo` | Synthetic demonstration |

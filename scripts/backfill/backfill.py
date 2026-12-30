@@ -17,6 +17,9 @@ With --rebase (the human decision) a refused symbol's stored history is replaced
 source's full history; the old rows are archived in daily_bars_superseded. A rebase is itself refused when the
 price unit differs (ratio outside UNIT_RATIO_RANGE, i.e. near x1000) or the source's history would be shorter than the stored one.
 
+Older history: `run --phase daily --since 2015-01-01` adds the bars before the first stored one. The source must agree with
+the first OVERLAP_DAYS of stored bars; stored bars are never changed, and a symbol already extended that far is skipped.
+
 Safety: fixed spacing between calls (default 10 s), stop on policy/auth/credential problems, wait and retry on
 quota limits, idempotent inserts. Run with the vnstock venv:
   & "$HOME\\.venv\\Scripts\\python.exe" scripts\\backfill\\backfill.py <command> --source <source> ...
@@ -407,6 +410,44 @@ class Backfill:
             status = "done"
         return status
 
+    def do_extend(self, symbol, tier, since: dt.date):
+        """Add bars older than the first stored one, back to `since`. Newest window first, so every window overlaps
+        stored bars; written only when that overlap agrees."""
+        first = self._first_stored(symbol)
+        done = self.db.execute("SELECT MIN(win_start) FROM crawl_job WHERE kind='extend' AND symbol=? AND status='done'",
+                               (symbol,)).fetchone()[0]
+        end = min(first, parse(done)) if first and done else first
+        if first is None or end <= since:
+            return "skip"
+        while end > since:
+            start = max(since, end - dt.timedelta(days=INDEX_WINDOW_DAYS - 1 - OVERLAP_DAYS)) if tier == 0 else since
+            first = self._first_stored(symbol)
+            stop = first + dt.timedelta(days=OVERLAP_DAYS)
+            ws, we = iso(start), iso(stop)
+            try:
+                df, meta = self._call(self.src.daily, symbol, ws, we, tier == 0)
+            except RuntimeError as e:
+                self._job("extend", symbol, ws, we, "failed", 0, "transient", str(e))
+                self.log(f"extend {symbol}: FAILED {e}")
+                return "failed"
+            days = set() if df is None or len(df) == 0 else set(df["time"].dt.strftime("%Y-%m-%d"))
+            reason = (self._basis_mismatch(symbol, df, first, stop) if iso(first) in days
+                      else "the source did not send the first stored day, so the price basis cannot be compared")
+            if reason:
+                self._job("extend", symbol, ws, we, "mismatch", 0, "BASIS_MISMATCH", reason, meta)
+                self.mismatches.append(symbol)
+                self.log(f"extend {symbol}: NOT STORED - {reason}")
+                return "mismatch"
+            n = self._store_daily(symbol, df[df["time"].dt.strftime("%Y-%m-%d") < iso(first)], meta)
+            self._job("extend", symbol, ws, we, "done", n, meta=meta)
+            self.log(f"extend {symbol} tier{tier}: {n} older rows from {ws}")
+            end = start if n else since                          # nothing older: the listing starts here
+        return "done"
+
+    def _first_stored(self, symbol) -> dt.date | None:
+        d = self.db.execute("SELECT MIN(d) FROM daily_bars WHERE symbol=? AND batch=?", (symbol, self.batch)).fetchone()[0]
+        return parse(d) if d else None
+
     def _basis_mismatch(self, symbol, df, since: dt.date, cur: dt.date) -> str | None:
         """None when freshly fetched bars agree with the stored history, else a short reason (no raw source text).
         Compares closes on the overlapping days since..cur; with no overlapping day (a stock that did not trade),
@@ -440,13 +481,14 @@ class Backfill:
         """Replace the stored daily history of one symbol (current batch) by the source's full history, after the
         basis check refused a top-up. One transaction; the old rows are archived in daily_bars_superseded."""
         end = self.end_date()
-        frames, meta, start = [], {}, parse(DAILY_START)
+        first = min(parse(DAILY_START), self._first_stored(symbol) or parse(DAILY_START))   # keep an extended history whole
+        frames, meta, start = [], {}, first
         while start <= end:
             stop = min(start + dt.timedelta(days=INDEX_WINDOW_DAYS - 1), end) if tier == 0 else end
             try:
                 df, meta = self._call(self.src.daily, symbol, iso(start), iso(stop), tier == 0)
             except RuntimeError as e:
-                self._job("rebase", symbol, DAILY_START, iso(end), "failed", 0, "transient", str(e))
+                self._job("rebase", symbol, iso(first), iso(end), "failed", 0, "transient", str(e))
                 self.log(f"rebase {symbol}: FAILED {e}")
                 return "failed"
             if df is not None and len(df):
@@ -457,7 +499,7 @@ class Backfill:
             new = new.assign(_d=new["time"].dt.strftime("%Y-%m-%d")).drop_duplicates("_d", keep="last")
         refuse = self._rebase_refusal(symbol, new)
         if refuse:
-            self._job("rebase", symbol, DAILY_START, iso(end), "refused", 0, "REBASE_REFUSED", refuse, meta)
+            self._job("rebase", symbol, iso(first), iso(end), "refused", 0, "REBASE_REFUSED", refuse, meta)
             self.mismatches.append(symbol)
             self.log(f"rebase {symbol}: REFUSED, stored history kept - {refuse}")
             return "mismatch"
@@ -469,8 +511,8 @@ class Backfill:
                             (stamp, reason, symbol, self.batch))
             old = self.db.execute("DELETE FROM daily_bars WHERE symbol=? AND batch=?", (symbol, self.batch)).rowcount
             self.db.executemany("INSERT INTO daily_bars VALUES(?,?,?,?,?,?,?,?,?,?)", rows)
-        self._job("rebase", symbol, DAILY_START, iso(end), "done", len(rows), None, reason, meta)
-        self._job("daily", symbol, DAILY_START, iso(end), "done", len(rows), meta=meta)   # moves the cursor
+        self._job("rebase", symbol, iso(first), iso(end), "done", len(rows), None, reason, meta)
+        self._job("daily", symbol, iso(first), iso(end), "done", len(rows), meta=meta)   # moves the cursor
         self.rebased.append(symbol)
         self.log(f"rebase {symbol}: {old} stored rows archived and replaced by {len(rows)} rows from the source")
         return "rebased"
@@ -563,17 +605,18 @@ class Backfill:
         self.db.close()
         self.idb.close()
 
-    def run(self, phases, tiers, only=None, max_calls=None, rebase=False):
+    def run(self, phases, tiers, only=None, max_calls=None, rebase=False, since=None):
         """Returns exit code: 0 ok, 2 fatal stop, 3 stopped by max_calls, 4 finished but some symbols were not
         written because their new bars disagree with the stored history (basis check).
-        rebase=True replaces the history of such symbols instead (see _rebase)."""
+        rebase=True replaces the history of such symbols instead (see _rebase). `since` (a date) makes the daily phase
+        add older history (see do_extend) instead of topping up."""
         self.max_calls = None if max_calls is None else self.calls + max_calls
         self.mismatches, self.rebased, self.rebase = [], [], rebase
         syms = self.symbols(tiers, only)
         self.log(f"run phases={phases} tiers={tiers} symbols={len(syms)} delay={self.delay}s")
         try:
             for phase in phases:
-                fn = self.do_daily if phase == "daily" else self.do_minute
+                fn = self.do_minute if phase != "daily" else (lambda s, t: self.do_extend(s, t, since)) if since else self.do_daily
                 for symbol, tier, _ex in syms:
                     if phase == "1m" and tier == 0:
                         continue
@@ -699,7 +742,11 @@ def main(argv=None):
                     help="vnstock generation 6 data source (needs your key: vnstock keys set <source>)")
     ap.add_argument("--rebase", action="store_true",
                     help="replace (archive first) the history of symbols the basis check refuses, from the source")
+    ap.add_argument("--since", type=dt.date.fromisoformat, default=None,
+                    help="daily phase: add history older than the first stored bar, back to this date")
     args = ap.parse_args(argv)
+    if args.since and (args.phase != "daily" or args.rebase):
+        ap.error("--since goes with --phase daily and not with --rebase")
     LOGS.mkdir(exist_ok=True)
     if args.command in ("refs", "run") and not args.source:
         print(f"no data source: pass --source ({', '.join(SOURCES)}); the app passes its vnstock.source setting",
@@ -720,7 +767,7 @@ def main(argv=None):
         only = set(filter(None, args.symbols.split(","))) or (bf.pilot_symbols() if args.pilot else None)
         phases = ["daily", "1m"] if args.phase == "all" else [args.phase]
         tiers = [int(t) for t in args.tiers.split(",")]
-        return bf.run(phases, tiers, only, args.max_calls, rebase=args.rebase)
+        return bf.run(phases, tiers, only, args.max_calls, rebase=args.rebase, since=args.since)
     return 0
 
 

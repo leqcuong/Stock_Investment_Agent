@@ -12,6 +12,9 @@ import datetime as dt
 from ai_stock_scanner.alerts.channels import MAX_TEXT
 from ai_stock_scanner.analysis.commentary import num, pct
 from ai_stock_scanner.analysis.factors import PCT_MIN
+from ai_stock_scanner.analysis.features import size_of
+from ai_stock_scanner.analysis.signals import SIGNALS
+from ai_stock_scanner.backtest.signals import TEXT as PAST_VI
 from ai_stock_scanner.holdings.ledger import ALARMS
 from ai_stock_scanner.ingest.sessions import VN_TZ
 
@@ -23,6 +26,7 @@ FOOTER = "Chỉ là phân tích, không phải khuyến nghị."
 CAUTION_VI = {"WEAK_MARKET": "thị trường yếu hoặc chưa rõ trạng thái", "FILTER_DECAY": "backtest cho thấy bộ lọc đang SUY GIẢM"}
 MARKET_VI = {"STRONGER": "MẠNH", "MIXED": "LẪN LỘN", "WEAKER": "YẾU"}
 MAX_WATCH = 10
+MAX_SIGNAL_NAMES = 6                  # per signal, the most traded first
 
 
 def context(market: dict, rows: list[dict], method: dict | None, tickers: set[str]) -> dict:
@@ -35,13 +39,30 @@ def context(market: dict, rows: list[dict], method: dict | None, tickers: set[st
                       for r in rows if r["symbol"] in tickers and (m := r["metrics"]).get("close")}}
 
 
+def signals_today(rows: list[dict], mine: set[str], study: dict) -> dict:
+    """The signals of the newest close (spec v7 H2): of the owner's names, and of the other names of size "Lớn" and "Vừa" by
+    signal, the most traded first, with what the signal was followed by in the past (`study`: backtest.signals.latest). They
+    describe; they are not plans."""
+    today = [(r["symbol"], r["metrics"]["signals"][-1]["code"], r["metrics"].get("value_vnd") or 0, size_of(r["metrics"]))
+             for r in rows if "signal" in r["groups"]]
+    by: dict[str, list[str]] = {}
+    for t, code, _, size in sorted(today, key=lambda x: (-x[2], x[0])):
+        if t not in mine and size in ("L", "V"):
+            by.setdefault(code, []).append(t)
+    return {"mine": [{"t": t, "code": c} for t, c, _, _ in sorted(today) if t in mine],
+            "by": [{"code": c, "n": len(by[c]), "t": by[c][:MAX_SIGNAL_NAMES],
+                    "past": {"label": study[c]["label"], "mean": study[c]["gross"]["mean"]} if c in study else None} for c in SIGNALS if c in by]}
+
+
 def build_brief(*, session: str, vintage: int, statuses: list[dict], setups: list[dict], watch: list, freshness: dict,
                 late: bool, run_at: str, needs_session: bool, key: dict | None, cautions: tuple[str, ...] = (), market: dict | None = None,
-                rows: list[dict] = (), method: dict | None = None) -> dict:
+                rows: list[dict] = (), method: dict | None = None, study: dict | None = None) -> dict:
     def held(s):
         return {"t": s["ticker"], "state": s["state"], "close": s.get("mark_vnd"), "stop": s.get("stop_vnd")}
     figures = context(market or {}, rows, method, {p["ticker"] for p in setups} | {w.ticker for w in watch})
+    mine = {s["ticker"] for s in statuses} | {w.ticker for w in watch}
     return figures | {
+        "signals": signals_today(rows, mine, study or {}),
         "session": session, "vintage": vintage, "asof": freshness.get("latest_bar"), "stale": freshness.get("status") != "FRESH",
         "behind": freshness.get("sessions_behind"), "late": late, "run_at": run_at, "needs_session": needs_session,
         "alarms": [held(s) for s in statuses if s["state"] in ALARMS],
@@ -96,6 +117,20 @@ def _figures(b: dict, t: str, *, watched: bool = False) -> str:
     if watched:
         parts.append(f"mạnh hơn {int(x['pct'])}% số mã" if x["pct"] is not None else "không được xếp hạng")
     return f" {_p(x['close'])}" + (f" ({pct(x['chg'])})" if x["chg"] is not None else "") + (": " + ", ".join(parts) if parts else "")
+
+
+def _signals(b: dict) -> list[str]:
+    s = b.get("signals") or {}                                                # absent in briefs stored before spec v7
+    if b["stale"] or not (s.get("mine") or s.get("by")):
+        return []
+    out = [f"TÍN HIỆU GIÁ ({len(s['mine']) + sum(x['n'] for x in s['by'])}), chỉ để quan sát, không phải kế hoạch mua"]
+    if s["mine"]:
+        out.append("• Mã của bạn: " + "; ".join(f"{x['t']} {SIGNALS[x['code']].name.lower()}" for x in s["mine"]))
+    for x in s["by"]:
+        p = x.get("past")
+        out.append(f"• {SIGNALS[x['code']].name} ({x['n']}): {', '.join(x['t'])}" + (", ..." if x["n"] > len(x["t"]) else "")
+                   + (f". Quá khứ: {PAST_VI[p['label']].lower()} ({pct(p['mean'])} sau 10 phiên)" if p else ""))
+    return out
 
 
 def _caution(b: dict, full: bool) -> list[str]:
@@ -157,6 +192,7 @@ def render(b: dict, *, level: int, now: dt.datetime, missed: list[dict] = (), up
             body.append(f"THEO DÕI ĐỔI TRẠNG THÁI ({len(changed)})")
             body += [f"• {w['t']}: {STATE_VI.get(w['state'], w['state'])}" + (f"; giá {_p(w['close'])}" if full and w["close"] else "")
                      for w in changed]
+        body += _signals(b)
         if full and b["holds"]:
             body.append(f"ĐANG NẮM, CHƯA CÓ TÍN HIỆU ({len(b['holds'])})")
             body += [f"• {h['t']}: giá {_p(h['close'])}, cắt lỗ {_p(h['stop'])}" for h in b["holds"]]

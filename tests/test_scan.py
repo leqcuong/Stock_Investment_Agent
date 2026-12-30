@@ -80,7 +80,7 @@ class Groups(Case):
         for s in near:
             m = rows[s]["metrics"]
             self.assertTrue(80 <= m["score_pct"] < 90 and m["close"] > m["sma_20"], s)
-        self.assertEqual(rows["S20"]["groups"], [])                             # further below: neither
+        self.assertFalse({"candidate", "near"} & set(rows["S20"]["groups"]))                             # further below: neither
         sc = snap.market["scan"]
         self.assertEqual((sc["status"], sc["candidates"], sc["near"]), ("OK", 4, len(near)))
         self.assertEqual((sc["liquid"], sc["covered"]), (38, 37))                # STL stopped trading: liquid, not priced
@@ -93,7 +93,7 @@ class Groups(Case):
                    "UPDATE daily_bars SET high=max(high, close) WHERE symbol='S34'")
         rows = {r["symbol"]: r for r in self.snap().rows}
         self.assertIn("X4_CEILING", rows["S34"]["metrics"]["risks"])
-        self.assertEqual(rows["S34"]["groups"], ["candidate"])
+        self.assertIn("candidate", rows["S34"]["groups"])
         self.assertIn("R07", [x["code"] for x in rows["S34"]["comments"]])
 
     def test_a_venue_that_was_closed_does_not_disqualify_its_stocks(self):                 # HNX, 24 and 25/12/2026
@@ -116,7 +116,7 @@ class InRun(Case):
         self.assertEqual(self.q("SELECT COUNT(*) FROM entry_plan"), [(cov["candidates"],)])
         self.assertIn("MARKET WARNING", r.digest_text)
         self.assertEqual(self.q("SELECT COUNT(*) FROM entry_plan WHERE evidence_json LIKE '%The market is weak%'"), [(cov["candidates"],)])
-        t = ui.App(self.s, now_fn=lambda: NOW, port=8765, token="tok").handle("GET", "/board?g=candidate", HOST).text
+        t = ui.App(self.s, now_fn=lambda: NOW, port=8765, token="tok").handle("GET", "/signals?g=candidate", HOST).text
         self.assertIn("Cảnh báo: thị trường yếu hoặc chưa rõ trạng thái (WEAKER).", t)
         self.assertTrue(listed(t))
 
@@ -178,23 +178,23 @@ class Board(Case):
         rn.run_scan(self.s, now=NOW)
         self.ui = ui.App(self.s, now_fn=lambda: NOW, port=8765, token="tok")
 
-    def board(self, **q):
-        r = self.ui.handle("GET", "/board?" + urlencode(q), HOST)
+    def board(self, path="/signals", **q):
+        r = self.ui.handle("GET", path + "?" + urlencode(q), HOST)
         self.assertEqual(r.status, 200, r.text[:300])
         return r.text
 
     def test_scan_groups(self):
         t = self.board(g="candidate")
         self.assertIn('<div class="hd">Quét thị trường</div>', t)
-        self.assertRegex(t, r'<a href="/board\?g=candidate" class="on sub"><span>Ứng viên</span><span>4</span>')
-        self.assertRegex(t, r'<a href="/board\?g=near" class="sub"><span>Gần đạt</span><span>3</span>')
+        self.assertRegex(t, r'<a href="/signals\?g=candidate" class="on sub"><span>Ứng viên</span><span>4</span>')
+        self.assertRegex(t, r'<a href="/signals\?g=near" class="sub"><span>Gần đạt</span><span>3</span>')
         self.assertIn("Kế hoạch mua chỉ lập cho 5 mã", t)
-        self.assertIn("Quét: <b>Có ứng viên</b>", t)
+        self.assertIn("Quét: Có ứng viên", t)
         self.assertEqual(listed(t), ["S31", "S32", "S33", "S34"])
 
     def test_sectors(self):                                                     # A-F4-a, A-F4-b
         t = self.board(g="sector")
-        self.assertRegex(t, r'<a href="/board\?g=sector" class="on sub"><span>Theo ngành</span><span>5</span>')
+        self.assertRegex(t, r'<a href="/signals\?g=sector" class="on sub"><span>Theo ngành</span><span>5</span>')
         self.assertIn("tổng 36 mã", t)                                         # = eligible names
         names = [int(n) for n in re.findall(r'<td class="n">(\d+)</td>', t)]
         self.assertEqual(sum(names), 36)
@@ -206,6 +206,7 @@ class Board(Case):
         t = self.board(g="sector", i="UNCLASSIFIED")
         self.assertIn("Chưa phân ngành (1)", t)
         self.assertIn("tổng 36 mã", self.board(g="sector", i="9999"))         # unknown code: the sector table again
+        self.assertIn("tổng 36 mã", self.board("/board", g="sector"))          # an old link to the desk still shows it
         r = self.ui.handle("GET", "/api/board?g=sector", HOST)
         self.assertEqual(sum(x["names"] for x in json.loads(r.text)["sectors"]), 36)
 

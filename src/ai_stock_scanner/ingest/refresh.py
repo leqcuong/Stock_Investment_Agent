@@ -9,7 +9,7 @@ Policy (ADR-005, ADR-004):
   * The command is idempotent: a second default-scope call does nothing once the session is completed and covered. An explicit wider
     request (--all, --symbols, --rebase) still runs and is recorded as the next data vintage of that session.
   * Default scope (spec v6 F17.1): indices, watchlist, held names, open buy plans and every liquid name (`liquid_symbols`),
-    about 190 symbols or 30 minutes at the 10 s crawl spacing. Named symbols replace the liquid part, so they stay quick. A
+    about 215 symbols or 36 minutes at the 10 s crawl spacing. Named symbols replace the liquid part, so they stay quick. A
     full-universe top-up is about 4 hours and needs an explicit flag. The number of symbols planned is noted on the
     running row, for the progress shown on System.
   * The data-source session (TCBS opens one a day with an OTP) is read with `session_status`: the source's auth kind,
@@ -39,8 +39,10 @@ from ai_stock_scanner.storage.db import connect, init_database, utc_z
 from ai_stock_scanner.storage.schema import SCANNER_MIGRATIONS
 
 BACKFILL = ROOT / "scripts" / "backfill" / "backfill.py"
+WORLD_FETCH = ROOT / "scripts" / "context" / "fetch.py"
+WORLD_TIMEOUT_S = 120
 CRAWL_DELAY_S = 10
-LIQUID_DAILY_VND = 3_000_000_000    # refreshed daily: below the 10 bn ranking gate, so a name gaining liquidity is not missed
+LIQUID_DAILY_VND = 2_000_000_000    # refreshed daily (spec v7 H3: sizes "Lớn" and "Vừa"); far below the ranking gate, a median of 10 bn
 LIQUID_RECENT_DAYS = 45             # a name whose last bar is older than this (halted, delisted) is not topped up daily
 STALE_LEASE = dt.timedelta(hours=12)
 ERROR_CODE = re.compile(r"\(([A-Z][A-Z0-9_]{3,})\)")
@@ -158,6 +160,17 @@ def crawl_daily(settings: Settings, symbols: list[str] | None, rebase: bool = Fa
     return subprocess.run(cmd, cwd=str(ROOT)).returncode
 
 
+def fetch_world(settings: Settings) -> None:
+    """Foreign flow and the world figures (spec v7 F26) into data/world.json. Best effort: whatever goes wrong, the refresh stands."""
+    cmd = [str(settings.vnstock.resolved_python()), "-X", "utf8", str(WORLD_FETCH), "--source", str(settings.fundamentals.source),
+           "--out", str(settings.world_file)]
+    try:
+        r = _run(cmd, WORLD_TIMEOUT_S)
+        print(r.stdout.strip() if r.returncode == 0 else f"context: not read (exit {r.returncode})")
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        print(f"context: not read ({type(exc).__name__})")
+
+
 def watchlist_symbols(settings: Settings) -> list[str]:
     if not settings.app_state_db.exists():
         return []
@@ -185,7 +198,7 @@ def owned_symbols(settings: Settings, session: str) -> list[str]:
 
 
 def liquid_symbols(settings: Settings) -> list[str]:
-    """Listed ordinary names whose median turnover over their last 20 stored bars reaches LIQUID_DAILY_VND."""
+    """Listed ordinary names whose mean turnover over their last 20 stored bars reaches LIQUID_DAILY_VND."""
     if not settings.crawl_db.exists():
         return []
     conn = connect(settings.crawl_db, readonly=True)
@@ -201,7 +214,7 @@ def liquid_symbols(settings: Settings) -> list[str]:
                 continue
             bars = conn.execute(f"SELECT d, close, volume FROM daily_bars WHERE symbol=?{bf} ORDER BY d DESC LIMIT 20",
                                 (sym, *bp)).fetchall()
-            if len(bars) == 20 and bars[0][0] >= since and statistics.median(
+            if len(bars) == 20 and bars[0][0] >= since and statistics.fmean(
                     (c or 0) * (v or 0) * PRICE_UNIT for _, c, v in bars) >= LIQUID_DAILY_VND:
                 out.append(sym)
         return out
@@ -227,7 +240,7 @@ def refresh(settings: Settings, *, now: dt.datetime, symbols: list[str] | None =
             health: Callable[[Settings], Health] = vnstock_health,
             crawl: Callable[..., int] = crawl_daily,
             trigger: str = "manual", rebase: bool = False,
-            session: Callable[[Settings, dt.datetime], dict] | None = None) -> RefreshResult:
+            session: Callable[[Settings, dt.datetime], dict] | None = None, world: Callable[[Settings], None] | None = None) -> RefreshResult:
     scanner = init_database(settings.scanner_db, SCANNER_MIGRATIONS, db_kind="scanner", data_mode="real")
     try:
         closed = closed_dates(settings.scanner_db)
@@ -263,8 +276,11 @@ def refresh(settings: Settings, *, now: dt.datetime, symbols: list[str] | None =
             return RefreshResult(status, run_id, code, fresh, message)
 
         try:
-            return _execute(settings, now, session_day, symbols, full, health, crawl, closed, finish, scanner, rebase,
-                            session or session_status)
+            r = _execute(settings, now, session_day, symbols, full, health, crawl, closed, finish, scanner, rebase,
+                         session or session_status)
+            if settings.fundamentals.source and r.status in ("completed", "partial"):      # the same key as the statements
+                (world or fetch_world)(settings)
+            return r
         except Exception as exc:
             finish("failed", type(exc).__name__.upper()[:60])   # class name only, never message text
             raise

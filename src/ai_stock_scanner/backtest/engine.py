@@ -231,6 +231,7 @@ class Result:
     picks: dict[str, dict[str, list[str]]]        # variant -> session -> symbols
     trades: dict[tuple[str, str], dict]           # (session, symbol) -> trade
     index: dict[str, float | None] = field(default_factory=dict)     # session -> VNINDEX open t+1 to open t+11
+    names: dict[str, list[str]] = field(default_factory=dict)        # session -> the eligible symbols (backtest/signals.py)
 
 
 def run(data: Data, variants: dict[str, Variant], *, first: str, last: str, breadth_min: float = 0.5, min_ranked: int = 30,
@@ -243,7 +244,7 @@ def run(data: Data, variants: dict[str, Variant], *, first: str, last: str, brea
     for n, i in enumerate(span, 1):
         ses = session(data, i, breadth_min=breadth_min, min_ranked=min_ranked)
         day = ses.asof
-        res.states[day], res.eligible[day] = ses.state, len(ses.eligible)
+        res.states[day], res.eligible[day], res.names[day] = ses.state, len(ses.eligible), list(ses.eligible)
         by: dict[str, list[float]] = {}
         done = {sym: trade(data, sym, i) for sym in ses.eligible}
         for t in done.values():

@@ -1,4 +1,4 @@
-"""Tests for scripts/scan/qlib_pipeline.py (synthetic data; no real database, no network).
+"""Tests for research/qlib_pipeline.py (synthetic data; no real database, no network).
 
 Run: & "$HOME\\.venv\\Scripts\\python.exe" -m unittest discover -s tests -v
 The Qlib round-trip test runs only where pyqlib is installed (the Python 3.10 environment).
@@ -13,7 +13,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts" / "scan"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "research"))
 import qlib_pipeline as qp  # noqa: E402
 
 

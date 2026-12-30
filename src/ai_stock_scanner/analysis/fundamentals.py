@@ -16,13 +16,14 @@ from dataclasses import dataclass, field
 from ai_stock_scanner.analysis.features import PRICE_UNIT
 
 FINANCIAL_TYPES = ("bank", "securities", "insurance")      # vendor company_type with their own statement templates
-SECTOR_NA = ("M03", "M04", "M05", "M08", "M09")           # not meaningful for those types (R07 table 5.3, A-F5-b)
 STALE_DAYS = 120                                          # a latest statement this long after its period end is pointed out
 SHARE_DRIFT = 0.02                                        # derived share count moving more than this in 4 quarters
 QUARTERS_SHOWN = 8
 REPORT_LAG_DAYS = {1: 60, 2: 60, 3: 60, 4: 105}           # spec v6 F17.6: a quarter counts as public this long after its end
 COLLECTION_START = "2026-12-25"                           # the first read: later quarters also have a true first-seen date
 FACT_MAX_AGE_DAYS = 290                                   # the newest public quarter ended longer ago: treated as unknown
+REVENUE = {"bank": "IS_TOTAL_OPERATING_INCOME", "securities": "IS_REVENUE",       # else IS_NET_REVENUE, blank for these types
+           "insurance": "IS_TOTAL_NET_REVENUE_FROM_INSURANCE_BUSINESS"}
 PARENT_PROFIT = "IS_PROFIT_AFTER_TAX_FOR_SHAREHOLDERS_OF_PARENT_COMPANY"
 REASON_TEXT = {"NO_DATA": "chưa có dữ liệu", "MISSING_LINE": "nguồn không có dòng này", "NO_PRIOR": "thiếu kỳ so sánh",
                "NEG_BASE": "kỳ gốc âm hoặc bằng 0", "NEG_EQUITY": "vốn chủ âm", "NOT_MEANINGFUL": "không có ý nghĩa (LN âm hoặc gần 0)",
@@ -206,7 +207,7 @@ def metrics(fs: Statements, *, close_kvnd: float | None, rebased_on: str | None 
     """M01-M21 at the latest stored quarter. `close_kvnd`: the latest close (thousand VND); `rebased_on`: the date the price
     history was last replaced, if any."""
     fin = fs.company_type in FINANCIAL_TYPES
-    rev_line = "IS_TOTAL_OPERATING_INCOME" if fs.company_type == "bank" else "IS_NET_REVENUE"
+    rev_line = REVENUE.get(fs.company_type, "IS_NET_REVENUE")
     isp, bsp = fs.periods("IS"), fs.periods("BS")
     p, b = (isp[-1] if isp else None), (bsp[-1] if bsp else None)
     parent = "IS_PROFIT_AFTER_TAX_FOR_SHAREHOLDERS_OF_PARENT_COMPANY"
@@ -335,7 +336,7 @@ def metrics(fs: Statements, *, close_kvnd: float | None, rebased_on: str | None 
 
 def quarters(fs: Statements, n: int = QUARTERS_SHOWN) -> list[dict]:
     """Revenue (operating income for banks) and parent profit of the last `n` stored quarters, oldest first."""
-    rev_line = "IS_TOTAL_OPERATING_INCOME" if fs.company_type == "bank" else "IS_NET_REVENUE"
+    rev_line = REVENUE.get(fs.company_type, "IS_NET_REVENUE")
     return [{"period": q, "revenue": fs.v("IS", rev_line, q), "profit": fs.v("IS", "IS_PROFIT_AFTER_TAX_FOR_SHAREHOLDERS_OF_PARENT_COMPANY", q)}
             for q in fs.periods("IS")[-n:]]
 

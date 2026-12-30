@@ -257,6 +257,7 @@ class Report(unittest.TestCase):
             if k > i:
                 res.dates.append(day)
             res.states[day] = one.states[day] if one else "MIXED"
+            res.names[day] = one.names[day] if one else []
             res.index[day] = one.index[day] if one else None
             res.benchmark[day] = one.benchmark[day] if one else {}
             for v in ALL:

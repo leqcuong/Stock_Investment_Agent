@@ -83,8 +83,8 @@ class Notices(unittest.TestCase):
         rn.run_scan(self.s, now=NOW)
         u = ui.App(self.s, now_fn=lambda: NOW, port=8765, token="tok")
         t = u.handle("GET", "/holdings", HOST).text
-        self.assertIn("price history adjusted on 2026-12-11", t)
-        self.assertIn("Your cost from 2026-12-01 is NOT adjusted", t)
+        self.assertIn("lịch sử giá được điều chỉnh ngày 11/12/2026", t)
+        self.assertIn("giá vốn của bạn từ 01/12/2026 không tự điều chỉnh", t)
         self.assertIn('action="/act/rebase_ack"', t)
         b = u.handle("GET", "/board?" + urlencode({"g": "all", "t": "S03"}), HOST).text
         self.assertIn("<b>S03</b>: lịch sử giá được điều chỉnh ngày 11/12/2026", b)
@@ -94,7 +94,7 @@ class Notices(unittest.TestCase):
         r = u.handle("POST", "/act/rebase_ack", HOST, body)
         self.assertTrue(r.headers["Location"].startswith("/board?g=all&t=S03&"), r.headers["Location"])
         self.assertNotIn("<b>S03</b>: lịch sử giá", u.handle("GET", "/board?" + urlencode({"g": "all", "t": "S03"}), HOST).text)
-        self.assertNotIn("S03</b>: price history", u.handle("GET", "/holdings", HOST).text)
+        self.assertNotIn("S03</b>: lịch sử giá", u.handle("GET", "/holdings", HOST).text)
         self.assertEqual(u.handle("POST", "/act/rebase_ack", HOST, urlencode({"ticker": "S04", "date": "2026-12-11"}).encode()).status, 403)
 
     def test_the_digest_names_it(self):
@@ -145,7 +145,7 @@ class Key(unittest.TestCase):
         self.assertIn("Khóa API FHSC còn 3 ngày (hết hạn 24/01/2027)", b)
         self.assertIn("<code>vnstock keys set fhsc</code>", b)
         t = u.handle("GET", "/system", HOST).text
-        self.assertIn("fhsc key valid until 2027-01-24 (3 day(s) left).", t)
+        self.assertIn("khóa FHSC còn hạn tới 24/01/2027 (còn 3 ngày).", t)
         self.assertEqual(len(calls), 1)                                                   # cached with the session
 
     def test_the_digest_reminds_only_when_soon(self):

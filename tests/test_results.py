@@ -200,15 +200,15 @@ class Running(unittest.TestCase):
     def test_system_page_shows_it_and_reloads(self):
         app = ui.App(self.s, now_fn=lambda: self.now, port=8765, token="t")
         t = app.handle("GET", "/system", HOST).text
-        self.assertIn("Refresh for session 2026-12-25: 4 of 10 symbols fetched, 1 failed, 1 histories replaced, "
-                      "1 replacements refused (see the crawl log). About 1 h 15 min left at this pace.", t)
+        self.assertIn("Tải giá phiên 25/12/2026: xong 4/10 mã, 1 mã lỗi, thay lịch sử 1 mã, "
+                      "từ chối thay 1 mã (xem nhật ký tải). Còn khoảng 1 giờ 15 phút ở tốc độ này.", t)
         self.assertIn('<meta http-equiv="refresh" content="30">', t)
         w = sqlite3.connect(self.s.scanner_db)
         w.execute("UPDATE analysis_run SET status='completed', finished_at=?", (utc_z(self.now),))
         w.commit()
         w.close()
         t = app.handle("GET", "/system", HOST).text
-        self.assertIn("Nothing is running.", t)
+        self.assertIn("Không có gì</b>", t)
         self.assertNotIn("http-equiv", t)
 
 
@@ -260,7 +260,7 @@ class Session(unittest.TestCase):
                                                 "hours_left": 1.5}
         app._session = None
         t = app.handle("GET", "/board", HOST).text
-        self.assertIn('Phiên TCBS: tới 17:30 11/12 <span class="no">(còn 1,5 giờ)</span>', t)
+        self.assertIn('Phiên TCBS tới 17:30 11/12 <span class="no">(còn 1,5 giờ)</span>', t)
         self.assertIn("Phiên TCBS còn dưới 2 giờ.", t)
 
 

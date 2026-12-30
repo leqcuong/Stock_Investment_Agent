@@ -104,6 +104,15 @@ class Fundamentals(_Strict):
     key_warn_days: int = Field(default=5, ge=0, le=30)       # remind this many days before the source retires the key
 
 
+class Ai(_Strict):
+    """Paragraphs written by Claude from the statement score (spec v7 H4, analysis/narrate.py). Off by default: it sends statement figures
+    to Anthropic, which the terms of the statement source may not allow (docs/THIRD_PARTY.md), and each paragraph costs money. The
+    sign-in belongs to the owner (`ant auth login` or ANTHROPIC_API_KEY), never to this file."""
+    enabled: bool = False
+    model: str = "claude-opus-5-6"
+    max_symbols: int = Field(default=20, ge=1, le=400)       # paragraphs per run; a name keeps its paragraph until its figures change
+
+
 class Backup(_Strict):
     """Where verified copies of app_state.sqlite and scanner.sqlite go. Pick a folder on ANOTHER drive or a synced folder:
     a copy on the same drive does not survive losing the disk. null = data/backups (same drive, and the status says so)."""
@@ -111,6 +120,13 @@ class Backup(_Strict):
     keep: int = Field(default=14, ge=1, le=365)                  # newest complete copies kept
     max_age_hours: int = Field(default=36, ge=1)                 # older than this = STALE in the digest
     min_interval_minutes: int = Field(default=60, ge=0)          # repeated runs inside this window do not copy again
+
+
+class Remote(_Strict):
+    """Looking at the screens from the owner's own phone through Tailscale Serve (ADR-016). Off unless both are set. The server
+    itself stays on 127.0.0.1; a request that comes through the private network is view-only and must carry this login."""
+    host: str | None = None                                      # this computer's name in the private network, e.g. pc.tail1234.ts.net
+    login: str | None = None                                     # the owner's Tailscale login, as `tailscale serve` reports it
 
 
 class Alerts(_Strict):
@@ -130,6 +146,8 @@ class Settings(BaseSettings):
     backup: Backup = Backup()
     analysis: Analysis = Analysis()
     fundamentals: Fundamentals = Fundamentals()
+    ai: Ai = Ai()
+    remote: Remote = Remote()
 
     @classmethod
     def settings_customise_sources(cls, settings_cls, init_settings: PydanticBaseSettingsSource,
@@ -154,6 +172,14 @@ class Settings(BaseSettings):
     @property
     def fundamentals_db(self) -> Path:  # written only by scripts/fundamentals/fetch.py (vnstock environment)
         return self.resolved_data_dir() / "fundamentals.sqlite"
+
+    @property
+    def world_file(self) -> Path:      # written only by scripts/context/fetch.py (vnstock environment)
+        return self.resolved_data_dir() / "world.json"
+
+    @property
+    def ai_notes(self) -> Path:        # written only by `ai-scanner ai-notes`
+        return self.resolved_data_dir() / "ai_notes.json"
 
 
 def _find_secret_keys(node, path="") -> list[str]:

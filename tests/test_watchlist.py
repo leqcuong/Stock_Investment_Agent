@@ -134,7 +134,7 @@ class InRun(unittest.TestCase):
         item = next(i for i in list_inbox(self.s) if i["to"] == "WEAKENING")
         self.assertIn("S31  ENTRY_SETUP -> WEAKENING", render_item(item))
         board = ui.App(self.s, now_fn=lambda: MON, port=8765, token="tok")
-        t = board.handle("GET", "/board?g=watch_weak&t=S31", {"host": "127.0.0.1:8765"}).text
+        t = board.handle("GET", "/board?g=watch_weak&t=S31&tab=cm", {"host": "127.0.0.1:8765"}).text
         self.assertIn("Theo dõi: điều kiện thiết lập yếu đi (phiên trước đạt thiết lập).", t)
         self.assertNotRegex(t, r"(?i)sellable|có thể bán")
 
@@ -142,8 +142,8 @@ class InRun(unittest.TestCase):
         rn.run_scan(self.s, now=NOW)
         self.assertEqual(self.latest()["S05"], "HELD")
         board = ui.App(self.s, now_fn=lambda: NOW, port=8765, token="tok")
-        t = board.handle("GET", "/board?g=watch_held&t=S05", {"host": "127.0.0.1:8765"}).text
-        self.assertIn("Theo dõi · Đang nắm giữ (1)", t)
+        t = board.handle("GET", "/board?g=watch_held&t=S05&tab=cm", {"host": "127.0.0.1:8765"}).text
+        self.assertIn("Theo dõi · Đang nắm giữ<span>1</span>", t)
         self.assertIn("Theo dõi: đang nắm giữ, xử lý theo vị thế.", t)
         self.assertEqual(self.q("SELECT COUNT(*) FROM alert_event WHERE context='watchlist' AND ticker='S05'")[0][0], 0)
 

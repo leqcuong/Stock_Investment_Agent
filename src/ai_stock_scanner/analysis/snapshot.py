@@ -1,18 +1,19 @@
 """The daily snapshot (spec v2 6.3): features, checklist, groups and commentary of every active stock, written by `run`.
 
-Inputs are read-only: the crawl cache (market_daily.sqlite), the statements (fundamentals.sqlite) plus the holding statuses and open buy plans the run has
-already computed. The result is stored append-only in scanner.sqlite (stock_snapshot, market_context) in the run's own
+Inputs are read-only: the crawl cache (market_daily.sqlite), the statements (fundamentals.sqlite) plus the holding statuses and
+open buy plans the run has already computed. The result is stored append-only in scanner.sqlite (stock_snapshot, market_context) in the run's own
 transaction, keyed by session and vintage. Screens and `ai-scanner analyze` read the latest snapshot and never
 recompute, so what they show matches the digest.
 
 Universe: ordinary 3-character tickers on HOSE, HNX and UPCoM with a bar in the 21 sessions up to the newest stock bar, plus every held
 ticker, every ticker with an open buy plan and every watched ticker. Groups written here: holding_review, holding, setup,
-candidate and near (the market scan, S9), watch_* (one per watchlist state, S8) and data.
+candidate and near (the market scan, S9), signal (a price signal at the newest close, spec v7 F23: it describes and feeds nothing), watch_* (one per watchlist state, S8) and data.
 
 Market scan (spec v2 F3, v6 F18): the eligible names are scored by the live rule of analysis/factors.py. "candidate" = ranked,
 C1 and C2 met; "near" = ranked and exactly one short: the close below SMA20, or the percentile less than `near_pct_band`
-points short (observational, never planned). A broken risk rule is a comment, not a reason to drop the name (ADR-014). `max_plans`: how
-many candidates may become buy plans. `weak_market`: the plans carry a warning (the market gate only warns, ADR-013). The scan status says whether the ranking can be used for buy plans:
+points short (observational, never planned). A broken risk rule is a comment, not a reason to drop the name (ADR-014).
+`max_plans`: how many candidates may become buy plans. `weak_market`: the plans carry a warning (the market gate only warns,
+ADR-013). The scan status says whether the ranking can be used for buy plans:
 STALE (prices behind the session), PARTIAL_RANKING (fewer than `coverage_min` of the liquid names priced on the session),
 INSUFFICIENT_CROSS_SECTION (too few eligible names to rank), NO_CANDIDATES (a valid result) or OK. Liquid = 20-session
 median turnover at the R06 gate, so names that simply did not trade do not count as missing data.
@@ -28,6 +29,8 @@ from dataclasses import dataclass
 from ai_stock_scanner.analysis import commentary as cm
 from ai_stock_scanner.analysis import factors
 from ai_stock_scanner.analysis import fundamentals as fu
+from ai_stock_scanner.analysis import scorecard as sc
+from ai_stock_scanner.analysis import signals as sg
 from ai_stock_scanner.analysis import watchlist as wl
 from ai_stock_scanner.analysis.features import (LOOKBACK_SESSIONS, MIN_TURNOVER_VND, ORDINARY_TICKER,
                                                RS_SESSIONS, Day, percentiles, rs_eligibility, stock_features, venue_sessions)
@@ -38,6 +41,7 @@ from ai_stock_scanner.storage.db import connect, utc_z
 
 VENUES = ("HOSE", "HNX", "UPCOM")
 REBASE_NOTICE_DAYS = 30           # a replaced price history is pointed out for this many calendar days
+KEEP_SIGNALS = 5                  # the latest signals stored with a name
 BAD_DATA = ("INCOHERENT_OHLC", "JUMP_BEYOND_BAND")
 
 
@@ -97,6 +101,22 @@ def load_window(conn: sqlite3.Connection, session: str) -> tuple[list[str], dict
     return dates, days, info
 
 
+def market_history(conn: sqlite3.Connection, asof: str, symbols, sessions: int, breadth_sessions: int) -> dict:
+    """The market page's charts, from the stored bars up to `asof`: the last `sessions` days of every index, and per session how
+    many of `symbols` (always the same names) closed up, unchanged and down."""
+    index = {s: [x for x in bars_for(conn, s) if x.d <= asof][-sessions:] for s in INDEX_STRIP}
+    dates = [x.d for x in index["VNINDEX"][-breadth_sessions - 1:]]
+    names, bf, bp = sorted(symbols), *_batch_filter(conn)
+    count = {d: [0, 0, 0] for d in dates[1:]}
+    last: dict[str, float] = {}
+    for s, d, close in conn.execute(f"SELECT symbol,d,close FROM daily_bars WHERE symbol IN ({','.join('?' * len(names))}) AND d BETWEEN ? AND ?"
+                                    f" AND close>0{bf} ORDER BY symbol,d", (*names, dates[0], dates[-1], *bp)) if dates else ():
+        if s in last and d in count:
+            count[d][0 if close > last[s] else 2 if close < last[s] else 1] += 1
+        last[s] = close
+    return {"index": index, "breadth": [(d, *n) for d, n in count.items() if any(n)]}
+
+
 def rebase_dates(conn: sqlite3.Connection) -> dict[str, str]:
     """Symbol: the last date its stored history was replaced (`refresh --rebase`)."""
     if not _has_table(conn, "crawl_job"):
@@ -104,6 +124,27 @@ def rebase_dates(conn: sqlite3.Connection) -> dict[str, str]:
     rows = conn.execute("SELECT symbol, MAX(substr(requested_at,1,10)) FROM crawl_job WHERE kind='rebase' AND status='done' "
                         "GROUP BY symbol").fetchall()
     return {s: d for s, d in rows if d}
+
+
+def statements(settings, symbol: str, close: float | None) -> tuple[fu.Statements, list[dict]] | None:
+    """(statements, metrics at `close` in thousand VND) of one company as stored on disk; None when it has none."""
+    if not settings.fundamentals_db.exists():
+        return None
+    conn = connect(settings.fundamentals_db, readonly=True)
+    try:
+        fs = fu.load(conn, symbol)
+    finally:
+        conn.close()
+    if fs is None:
+        return None
+    rebased = None
+    if settings.crawl_db.exists():
+        crawl = connect(settings.crawl_db, readonly=True)
+        try:
+            rebased = rebase_dates(crawl).get(symbol)
+        finally:
+            crawl.close()
+    return fs, fu.metrics(fs, close_kvnd=close, rebased_on=rebased)
 
 
 def recent_rebases(conn: sqlite3.Connection, asof: str) -> dict[str, str]:
@@ -158,7 +199,8 @@ def build(conn: sqlite3.Connection, *, session: str, t: dict, statuses=(), setup
     for sym in sorted(active | set(holding) | set(plans) | set(watch)):
         si = info.get(sym) or {}
         raw = days.get(sym, [])
-        m, missing = stock_features([x for x in raw if x.close is not None and x.close > 0], si.get("exchange"))
+        priced = [x for x in raw if x.close is not None and x.close > 0]
+        m, missing = stock_features(priced, si.get("exchange"))
         if not ordinary(sym):
             reason, r20 = "NOT_IN_UNIVERSE", None
         elif len(windows[si["exchange"]]) < RS_SESSIONS:
@@ -166,7 +208,8 @@ def build(conn: sqlite3.Connection, *, session: str, t: dict, statuses=(), setup
         else:
             reason, r20 = rs_eligibility(raw, windows[si["exchange"]], si["exchange"])
         m.update(exchange=si.get("exchange"), name=si.get("organ_name"), icb=si.get("icb_code_lv2") or None,
-                 rs_reason=reason, rs20=None, rs20_pct=None, score=None, score_pct=None, risks=None, missing=missing)
+                 rs_reason=reason, rs20=None, rs20_pct=None, score=None, score_pct=None, risks=None, missing=missing,
+                 signals=sg.marks(priced)[-KEEP_SIGNALS:])
         if reason is None:                                              # unrounded, so ties are decided on the exact values
             scores[sym] = r20 - (index_close[asof] / index_close[windows[si["exchange"]][0]] - 1)
         metrics[sym] = m
@@ -206,6 +249,8 @@ def build(conn: sqlite3.Connection, *, session: str, t: dict, statuses=(), setup
             groups.append("holding")
         if p:
             groups.append("setup")
+        if m["signals"] and m["signals"][-1]["d"] == asof:                      # a name with older prices has no signal today
+            groups.append("signal")
         if m["score_pct"] is not None:
             ok = {x["id"]: x["ok"] for x in crit}
             short = [k for k in ("C1", "C2") if ok[k] is False]
@@ -248,14 +293,47 @@ def statement_facts(crawl: sqlite3.Connection, fin: sqlite3.Connection):
     return get
 
 
+def _valuations(fin: sqlite3.Connection, rows: list[dict], asof: str, facts) -> dict:
+    """The sector medians the statement score compares with (analysis/scorecard.py). A bank's market value is the source's last
+    year-end value moved by the adjusted price since, as in analysis/factors.py: the source has no share count for banks."""
+    names = []
+    for r in rows:
+        m = r["metrics"]
+        fs = fu.load(fin, r["symbol"]) if m.get("close") else None
+        if fs is None or not fs.lines:
+            continue
+        x = {"symbol": r["symbol"], "icb": m["icb"], "type": fs.company_type, "pe": None, "pb": None}
+        if fs.company_type == "bank":
+            f = facts(r["symbol"], asof) or {}
+            if all((f.get(k) or 0) > 0 for k in ("mcap", "ref_close", "equity")):
+                x["pb"] = f["mcap"] * m["close"] / f["ref_close"] / f["equity"]
+        else:
+            x["pe"] = next(y["value"] for y in fu.metrics(fs, close_kvnd=m["close"]) if y["id"] == "M15")
+        names.append(x)
+    return sc.valuations(names)
+
+
+def _world(path) -> dict | None:
+    """Foreign flow and the world figures (scripts/context/fetch.py) without the time they were read, so that reading the same figures again is not new data."""
+    try:
+        d = json.loads(path.read_text(encoding="utf-8"))
+        return {"foreign": d["foreign"], "items": d["items"]}
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
 def build_snapshot(settings, *, session: str, statuses=(), setups=(), watch=(), watch_prev: dict | None = None) -> Snapshot:
     if not settings.crawl_db.exists():
         return Snapshot(session, None, "EMPTY", [], {"state": "UNKNOWN"}, {"rows": 0, "eligible": 0, "ranked": 0})
     conn = connect(settings.crawl_db, readonly=True)
     fin = connect(settings.fundamentals_db, readonly=True) if settings.fundamentals_db.exists() else None
     try:
-        return build(conn, session=session, t=thresholds(settings), statuses=statuses, setups=setups, watch=watch,
-                     watch_prev=watch_prev, facts=statement_facts(conn, fin) if fin else None)
+        facts = statement_facts(conn, fin) if fin else None
+        snap = build(conn, session=session, t=thresholds(settings), statuses=statuses, setups=setups, watch=watch, watch_prev=watch_prev, facts=facts)
+        if fin and snap.asof:
+            snap.market["valuation"] = _valuations(fin, snap.rows, snap.asof, facts)
+        snap.market["world"] = _world(settings.world_file)
+        return snap
     finally:
         conn.close()
         if fin:
@@ -324,6 +402,11 @@ def group_rows(conn: sqlite3.Connection, context: dict, group: str) -> list[dict
     if group == "all":
         return _rows(conn, context)
     return _rows(conn, context, " AND EXISTS(SELECT 1 FROM json_each(groups_json) WHERE value=?)", (group,))
+
+
+def priced_rows(conn: sqlite3.Connection, context: dict) -> list[dict]:
+    """The rows with a price and a previous close on the snapshot's newest session: the names `day_breadth` counts."""
+    return _rows(conn, context, " AND json_extract(metrics_json,'$.d')=? AND json_extract(metrics_json,'$.chg_1d') IS NOT NULL", (context["asof"],))
 
 
 def sector_rows(conn: sqlite3.Connection, context: dict, icb: str) -> list[dict]:

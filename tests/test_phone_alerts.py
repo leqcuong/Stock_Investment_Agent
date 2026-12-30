@@ -499,7 +499,7 @@ class Commands(Case):
         ds.switch(self.s, "telegram", "blocked", self.NOW)
         app = App(self.s, now_fn=lambda: self.NOW, session_fn=lambda s, n: {"state": "NONE"}, key_fn=lambda s: None)
         host = {"host": "127.0.0.1:8765"}
-        self.assertIn("Telegram: STOPPED", app.handle("GET", "/system", host).text)
+        self.assertIn("Telegram: ĐÃ NGẮT", app.handle("GET", "/system", host).text)
         self.assertIn("Kênh Telegram đã bị ngắt", app.handle("GET", "/board", host).text)
 
 

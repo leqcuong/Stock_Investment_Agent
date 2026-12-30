@@ -24,6 +24,7 @@ JUMP_TOLERANCE = 0.02               # data-integrity gate of rs20_scan: |1-day m
 ORDINARY_TICKER = re.compile(r"^[A-Z0-9]{3}$")   # excludes ETF, covered-warrant and fund codes (as rs20_scan)
 ATR_PERIOD = 14
 LOOKBACK_SESSIONS = 260             # SMA200 plus room for MACD and the 60-session return
+SIZES = (("L", "Lớn", 20_000_000_000), ("V", "Vừa", 2_000_000_000), ("B", "Bé", 500_000_000), ("K", "Khác", 0))   # by mean turnover
 YEAR_SESSIONS = 250                 # about 52 weeks of sessions (hi_52w, lo_52w)
 
 
@@ -155,6 +156,13 @@ def _r(x, nd=6):
     return None if x is None else round(x, nd)
 
 
+def size_of(m: dict) -> str:
+    """The size class of a name (spec v7 F22.2), only for looking at the board: the ranking gate is the median. A snapshot older
+    than the mean falls back to the median; an unknown value is the smallest class."""
+    value = m.get("turnover20_mean_vnd") or m.get("turnover20_vnd") or 0
+    return next(k for k, _, floor in SIZES if value >= floor)
+
+
 def stock_features(days: Sequence[Day], exchange: str | None) -> tuple[dict, dict]:
     """(metrics, missing) for the last bar of `days` (sorted by date). Missing maps a metric to its reason code."""
     m: dict = {"sessions": len(days)}
@@ -190,6 +198,8 @@ def stock_features(days: Sequence[Day], exchange: str | None) -> tuple[dict, dic
         m[f"dist_sma_{n}"] = _r(close / s - 1) if s else None
         if s is None:
             missing[f"sma_{n}"] = "INSUFFICIENT_HISTORY"
+    for n in (10, 20):
+        m[f"ema_{n}"] = _r(ema_series(closes, n)[-1], 4)
     a = atr(days, ATR_PERIOD)
     m["atr14"] = _r(a, 4)
     m["atr14_pct"] = _r(a / close) if a is not None and close else None
@@ -204,9 +214,10 @@ def stock_features(days: Sequence[Day], exchange: str | None) -> tuple[dict, dic
         m["vol_ratio"] = None
         missing["vol_ratio"] = "INSUFFICIENT_HISTORY"
     if len(days) >= 20:
-        m["turnover20_vnd"] = round(statistics.median(c * v * PRICE_UNIT for c, v in zip(closes[-20:], vols[-20:])))
+        value = [c * v * PRICE_UNIT for c, v in zip(closes[-20:], vols[-20:])]
+        m["turnover20_vnd"], m["turnover20_mean_vnd"] = round(statistics.median(value)), round(statistics.fmean(value))
     else:
-        m["turnover20_vnd"] = None
+        m["turnover20_vnd"] = m["turnover20_mean_vnd"] = None
         missing["turnover20_vnd"] = "INSUFFICIENT_HISTORY"
     m["rsi14"] = _r(rsi_series(closes, 14)[-1], 2)
     if m["rsi14"] is None:

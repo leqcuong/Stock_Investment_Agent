@@ -101,7 +101,56 @@ def cmd_fundamentals(args) -> int:
         return 0
     r = fundamentals.run_fundamentals(settings, now=now, symbols=symbols, force=args.force, liquid=args.liquid)
     print(f"fundamentals: {r.status} - {r.message}")
+    if settings.ai.enabled:
+        _ai_notes(settings, None)
     return 0 if r.status in ("completed", "nothing_due") else 1
+
+
+def cmd_ai_notes(args) -> int:
+    settings = load_settings(args.config)
+    if not settings.ai.enabled:
+        raise hc.CommandError("AI paragraphs are off. They send statement figures to Anthropic and cost money: read docs/USER_MANUAL.md "
+                              "(AI paragraphs), then set ai.enabled: true in your config file")
+    return _ai_notes(settings, [s.strip().upper() for s in args.symbols.split(",") if s.strip()] or None)
+
+
+def _ai_notes(settings, symbols: list[str] | None) -> int:
+    """Write the missing paragraphs of `symbols` (default: the names of interest), at most ai.max_symbols (spec v7 H4)."""
+    from ai_stock_scanner.analysis import fundamentals as fu
+    from ai_stock_scanner.analysis import narrate, scorecard
+    from ai_stock_scanner.analysis.market import sector_name
+    now, todo = _now(), []
+    if settings.fundamentals_db.exists() and settings.crawl_db.exists():
+        crawl, fin = connect(settings.crawl_db, readonly=True), connect(settings.fundamentals_db, readonly=True)
+        try:
+            icb = dict(crawl.execute("SELECT symbol, icb_code_lv2 FROM symbols"))
+            for sym in symbols or fundamentals.interest(settings, now):
+                fs = fu.load(fin, sym)
+                if fs is None or not fs.lines:
+                    continue
+                card = scorecard.card(fs, fu.metrics(fs, close_kvnd=None), now.astimezone(VN_TZ).date())
+                sent = narrate.source(sym, sector_name(icb.get(sym)), card)
+                if narrate.current(settings.ai_notes, sym, sent) is None:
+                    todo.append((sym, sent))
+        finally:
+            crawl.close()
+            fin.close()
+    done, refused = 0, []
+    try:
+        cl = narrate.client() if todo else None
+        for sym, sent in todo[:settings.ai.max_symbols]:
+            text, why = narrate.write(cl, settings.ai.model, sent)
+            if text is None:
+                refused.append(f"{sym} ({why})")
+                continue
+            narrate.store(settings.ai_notes, sym, sent, text, settings.ai.model, now)
+            done += 1
+    except narrate.Unavailable as exc:
+        print(f"ai-notes: {done} written, stopped: {exc}. Sign in with `ant auth login` or set ANTHROPIC_API_KEY in your own terminal")
+        return 1
+    print(f"ai-notes: {done} written, {len(refused)} refused, {max(0, len(todo) - settings.ai.max_symbols)} left for the next run"
+          + (": " + "; ".join(refused) if refused else ""))
+    return 0
 
 
 def cmd_backtest(args) -> int:
@@ -126,6 +175,8 @@ def cmd_backtest(args) -> int:
         return 0
     if not settings.crawl_db.exists():
         raise hc.CommandError("there are no prices yet; run `ai-scanner refresh --all` first")
+    if args.action == "signals":
+        return _signals_before(settings, args.since)
     data = engine.load(settings, fundamentals.ever_liquid(settings))
     if len(data.statements) < engine.MIN_STATEMENTS * len(data.stocks):
         raise hc.CommandError(f"only {len(data.statements)} of {len(data.stocks)} names have financial statements: the financial scores would "
@@ -159,6 +210,23 @@ def cmd_backtest(args) -> int:
     summary = report.build(res, data, settings.sizing, max_plans, real, trial)
     bid = engine.save(settings, res, summary, variants, data_to=data.dates[-1], now=_now())
     return cmd_backtest(argparse.Namespace(action="report", config=args.config)) if bid else 1
+
+
+def _signals_before(settings, since: str) -> int:
+    """The price signals over the years before the development segments (spec v7 F24): a check on prices nobody chose the rules on.
+    Printed, not stored: that past does not change."""
+    from ai_stock_scanner.backtest import engine, signals, stats
+    data = engine.load(settings, fundamentals.ever_liquid(settings, since))
+    data.statements = {}                                                  # not needed for a price signal
+    dev = [d for d in data.dates if d <= stats.DEV_END]
+    last = dev[-stats.SEGMENTS * stats.SEGMENT_SESSIONS - engine.HOLD_SESSIONS - 2]      # its trades end before the segments begin
+    res = engine.run(data, {}, first=since, last=last, breadth_min=settings.analysis.breadth_min, min_ranked=settings.analysis.min_ranked,
+                     progress=lambda n, total: print(f"  {n}/{total} sessions", file=sys.stderr))
+    if not res.dates:
+        raise hc.CommandError(f"no prices between {since} and {last}")
+    print(f"{res.dates[0]} .. {res.dates[-1]}, {len(res.dates)} sessions, {len(data.stocks)} names")
+    print("\n".join(signals.render(signals.measure(res, data, settings.sizing))))
+    return 0
 
 
 def _app_db(settings):
@@ -433,23 +501,11 @@ def cmd_analyze(args) -> int:
 def _financial_text(settings, ticker: str, m: dict) -> str:
     """The TÀI CHÍNH section of `analyze` (spec v3 S11c), from fundamentals.sqlite at the snapshot's close."""
     from ai_stock_scanner.analysis import fundamentals as fu
-    from ai_stock_scanner.analysis.snapshot import rebase_dates
-    fs = rebased = None
-    if settings.fundamentals_db.exists():
-        c = connect(settings.fundamentals_db, readonly=True)
-        try:
-            fs = fu.load(c, ticker)
-        finally:
-            c.close()
-    if fs is None:
+    from ai_stock_scanner.analysis.snapshot import statements
+    found = statements(settings, ticker, m.get("close"))
+    if found is None:
         return fu.render_text(None, None, [])
-    if settings.crawl_db.exists():
-        c = connect(settings.crawl_db, readonly=True)
-        try:
-            rebased = rebase_dates(c).get(ticker)
-        finally:
-            c.close()
-    mets = fu.metrics(fs, close_kvnd=m.get("close"), rebased_on=rebased)
+    fs, mets = found
     return fu.render_text(fs, mets, fu.comments(fs, mets, dt.datetime.now(VN_TZ).date()))
 
 
@@ -664,9 +720,15 @@ def build_parser() -> argparse.ArgumentParser:
     fu.add_argument("--force", action="store_true", help="also read names fetched within fundamentals.refetch_days")
     fu.add_argument("--plan", action="store_true", help="only print which names would be read")
     fu.set_defaults(func=cmd_fundamentals)
-    bt_ = sub.add_parser("backtest", help="replay the past through the candidate filter, after costs: run | report | ml")
-    bt_.add_argument("action", choices=("run", "report", "ml"), help="run: a few minutes, stored; report: show the latest one; "
+    an_ = sub.add_parser("ai-notes", help="let Claude write a short paragraph from each statement score (off by default; costs money)")
+    an_.add_argument("--symbols", default="", help="comma-separated names instead of the names of interest")
+    an_.add_argument("--config", type=Path, default=None)
+    an_.set_defaults(func=cmd_ai_notes)
+    bt_ = sub.add_parser("backtest", help="replay the past through the candidate filter, after costs: run | report | ml | signals")
+    bt_.add_argument("action", choices=("run", "report", "ml", "signals"), help="run: a few minutes, stored; report: show the latest one; "
+                     "signals: only the price signals, over the years before that (not stored); "
                      "ml: train the registered models and judge the best one against the filter in use (needs .venv-research)")
+    bt_.add_argument("--since", type=lambda x: dt.date.fromisoformat(x).isoformat(), default="2015-04-01", metavar="YYYY-MM-DD", help="signals: the first session")
     bt_.add_argument("--ablation", action="store_true", help="also leave out each factor group and rule in turn")
     bt_.add_argument("--config", type=Path, default=None)
     bt_.set_defaults(func=cmd_backtest)
@@ -761,7 +823,7 @@ def build_parser() -> argparse.ArgumentParser:
     bkp.add_argument("--force", action="store_true", help="copy even if a recent verified copy exists")
     bkp.add_argument("--apply", action="store_true", help="restore: really replace the live databases")
     bkp.set_defaults(func=cmd_backup)
-    ui = sub.add_parser("ui", help="open the local screens (Board, Overview, Holdings, Buy plans, Inbox, Journal, System) on this computer only")
+    ui = sub.add_parser("ui", help="open the local screens (watch desk, signals, market, holdings, plans, inbox, journal, system) on this computer only")
     ui.add_argument("--config", type=Path, default=None)
     ui.add_argument("--port", type=int, default=8765)
     ui.add_argument("--open", action="store_true", help="open the default browser")

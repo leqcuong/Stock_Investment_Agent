@@ -90,6 +90,8 @@ Tin chỉ có nội dung khi bạn đã ghi vị thế và danh sách theo dõi 
 
 Không mức nào gửi số lượng cổ phiếu, giá vốn, lãi/lỗ hay tài sản.
 
+**Tín hiệu giá trong tin** (ví dụ "Bật từ đáy", "Vượt EMA20") cho biết chuyện đã xảy ra ở giá đóng cửa. Mỗi dòng có kèm kết quả quá khứ của tín hiệu đó. Tín hiệu không phải kế hoạch mua: chưa tín hiệu nào chứng minh được lợi thế.
+
 **Lưu ý về điều khoản TCBS:** mục 3(c) không cho cung cấp dữ liệu, kể cả đã xử lý, cho bên thứ ba nếu chưa có chấp thuận bằng văn bản. Tin mức 1 và 2 được lưu trên máy chủ Telegram hoặc Zalo. Nếu TCBS trả lời là không được, hãy chuyển về mức 0 hoặc tắt kênh.
 
 ## 7. Lỗi thường gặp

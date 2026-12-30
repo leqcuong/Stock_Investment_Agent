@@ -418,6 +418,43 @@ class BasisCheckTests(unittest.TestCase):
         self.assertEqual(self.rows(b), self.before + 5)
         self.assertEqual(b.db.execute("SELECT COUNT(*) FROM daily_bars_superseded").fetchone()[0], 0)
 
+    OLD = dt.date(2015, 1, 1)
+
+    def extend(self, src, tiers=(2,)):
+        b = new_bf(src, self.tmp)
+        return b, b.run(["daily"], list(tiers), since=self.OLD)
+
+    def test_extend_adds_older_bars_and_changes_no_stored_one(self):
+        src = FakeSource()
+        kept = OPEN[-1].db.execute("SELECT * FROM daily_bars WHERE symbol='AAA' ORDER BY d").fetchall()
+        b, rc = self.extend(src)
+        self.assertEqual((rc, len(src.calls)), (0, 1))
+        self.assertEqual(self.rows(b), len(pd.bdate_range(self.OLD, TODAY)))
+        self.assertEqual(b.db.execute("SELECT * FROM daily_bars WHERE symbol='AAA' AND d>=? ORDER BY d", (kept[0][1],)).fetchall(), kept)
+        self.assertEqual(b._cursor("daily", "AAA"), TODAY)                  # the daily top-up goes on from where it was
+        again = FakeSource()
+        self.assertEqual((self.extend(again)[1], again.calls), (0, []))      # a second run has nothing left to do
+
+    def test_extend_refuses_another_basis_or_a_source_that_starts_later(self):
+        for src in (ScaledSource(scale=0.97), ScaledSource(first_day="2021-01-01")):
+            b, rc = self.extend(src)
+            self.assertEqual((rc, self.rows(b)), (bf.EXIT_MISMATCH, self.before))
+
+    def test_extend_reads_an_index_in_windows_without_a_gap(self):
+        src = FakeSource()
+        b, rc = self.extend(src, (0,))
+        self.assertEqual(rc, 0)
+        self.assertGreater(len(src.calls), 1)
+        self.assertEqual(self.rows(b, "VNINDEX"), len(pd.bdate_range(self.OLD, TODAY)))
+        for c in src.calls:
+            self.assertLessEqual((dt.date.fromisoformat(c[3]) - dt.date.fromisoformat(c[2])).days, bf.INDEX_WINDOW_DAYS)
+
+    def test_rebase_after_an_extension_keeps_the_older_years(self):
+        self.extend(FakeSource())
+        b, rc = self.rebase(ScaledSource(scale=0.97))
+        self.assertEqual((rc, b.rebased), (0, ["AAA"]))
+        self.assertEqual(self.rows(b), len(pd.bdate_range(self.OLD, self.LATER)))
+
     def test_fresh_symbol_has_nothing_to_check(self):
         b = new_bf(ScaledSource(scale=1000), self.tmp, today=self.LATER)
         add_symbol(b, "NEW", 2)

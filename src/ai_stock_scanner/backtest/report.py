@@ -6,7 +6,7 @@ main variants, UPCoM plans are only counted (ADR-009). The biases the engine can
 from __future__ import annotations
 
 from ai_stock_scanner.analysis.market import sector_name
-from ai_stock_scanner.backtest import monitor
+from ai_stock_scanner.backtest import monitor, signals
 from ai_stock_scanner.backtest import stats as st
 from ai_stock_scanner.backtest.engine import LIVE_VARIANT, MAIN, Data, Result
 
@@ -39,6 +39,7 @@ def build(res: Result, data: Data, fees, max_plans: int, real_plans: dict | None
     out = {"first": res.dates[0], "last": res.dates[-1], "slippage": st.BASE_SLIPPAGE, "coverage": coverage(res, data), "zones": {},
            "verdict": trial["verdict"] if trial else st.verdict(res, fees, max_plans) if set(MAIN) <= set(res.picks) else None, "trial": trial,
            "status": monitor.method_status(res, fees, max_plans, LIVE_VARIANT) if LIVE_VARIANT in res.picks else None, "real_plans": real_plans,
+           "signals": signals.measure(res, data, fees) if res.names else None,
            "gate": {v: st.gate_verdict(res, fees, max_plans, v, free) for v, free in (("mf-v1", "mf-no-gate"), ("rs20-guarded", "rs20-no-gate"))
                     if {v, free} <= set(res.picks)}}
     for z, days in zones.items():
@@ -126,4 +127,6 @@ def render(s: dict, *, n_tried: int | None = None, backtest_id: int | None = Non
                      + "; theo thị trường: " + ", ".join(f"{y} {_pct(x['mean'])} ({x['n']})" for y, x in r["by_state"].items()))
             top = sorted(r["by_sector"].items(), key=lambda x: -x[1]["n"])[:5]
             L.append("    ngành mua nhiều nhất (ròng): " + ", ".join(f"{sector_name(y)} {_pct(x['mean_net'])} ({x['n']})" for y, x in top))
+    if s.get("signals"):                                               # absent in reports before spec v7
+        L += signals.render(s["signals"])
     return "\n".join(L + ["", "Giới hạn: " + " ".join(BIASES), "Kết quả quá khứ, không phải dự báo hay khuyến nghị."])

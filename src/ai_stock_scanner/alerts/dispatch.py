@@ -27,7 +27,7 @@ IN_FLIGHT = dt.timedelta(minutes=5)         # a younger `started` row belongs to
 QUICK_WAITS_S = (5, 20)                     # two quick tries for a short network failure, then the ADR-011 back-off
 AUTH_STRIKES = 3
 DEFAULT_LEVEL = 2                           # owner decision D2, 2026-12-28
-SESSION_NEEDED_AT = dt.time(17, 0)          # the 15:40 refresh reads about 190 names until about 16:15 (spec v6 F17.3)
+SESSION_NEEDED_AT = dt.time(17, 0)          # the 15:40 refresh reads about 215 names until about 16:20 (spec v7 H3)
 
 
 @dataclass

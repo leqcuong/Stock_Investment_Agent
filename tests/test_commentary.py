@@ -86,8 +86,7 @@ def codes(c):
 
 class Templates(unittest.TestCase):
     def test_every_template_has_a_case(self):
-        self.assertEqual(sorted(CASES), sorted(cm.CODES))
-        self.assertEqual(len(set(cm.CODES)), len(cm.CODES))
+        self.assertEqual(sorted(CASES), sorted(t.code for t in cm.TEMPLATES))
 
     def test_the_neutral_stock_gets_no_sentence(self):
         self.assertEqual(cm.comments(ctx()), [])

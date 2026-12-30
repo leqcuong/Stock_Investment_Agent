@@ -33,6 +33,7 @@ from ai_stock_scanner.analysis import factors
 from ai_stock_scanner.analysis import watchlist as wl
 from ai_stock_scanner.analysis.snapshot import Snapshot, build_snapshot, write_snapshot
 from ai_stock_scanner.backtest import monitor
+from ai_stock_scanner.backtest import signals as bs
 from ai_stock_scanner.backup.service import backup_status
 from ai_stock_scanner.config import Settings
 from ai_stock_scanner.holdings.monitor import monitor_holdings, rebase_notices
@@ -171,7 +172,7 @@ def run_scan(settings: Settings, *, now: dt.datetime, trigger: str = "manual", t
                        if crawl is not None else [])
             transitions = ob.plan_transitions(scanner, statuses)
             watch = ob.watch_transitions(scanner, watch_states) if snap.status == "OK" else []
-            key, operational = key_status(settings), dg.operational_events(last_ingest, fresh)
+            key, operational = key_status(settings), dg.operational_events(last_ingest)
             method = monitor.latest(scanner)
             dig = dg.build_digest(session=session, transitions=transitions, freshness=fresh, late=late,
                                   scheduled_for=scheduled.strftime("%Y-%m-%d %H:%M"),
@@ -185,7 +186,7 @@ def run_scan(settings: Settings, *, now: dt.datetime, trigger: str = "manual", t
                                           freshness=fresh, late=late, run_at=run_at, needs_session=bool(operational), key=key,
                                           cautions=(("WEAK_MARKET",) if scan.get("weak_market") else ())
                                           + (("FILTER_DECAY",) if method and method["state"] == "DECAY" else ()),
-                                          market=snap.market, rows=snap.rows, method=method)
+                                          market=snap.market, rows=snap.rows, method=method, study=bs.latest(scanner))
             next_open = dt.datetime.combine(session_after(dt.date.fromisoformat(session), 1, closed).date, OPEN_TIME, VN_TZ)
             rec = ob.record_scan(scanner, run_id=run_id, session=session, vintage=vintage, transitions=transitions, digest=dig,
                                  operational=operational, late=late, now=now)

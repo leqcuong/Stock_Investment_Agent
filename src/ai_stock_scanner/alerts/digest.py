@@ -9,7 +9,7 @@ from ai_stock_scanner.holdings.report import FLAG_TEXT
 from ai_stock_scanner.plans.report import size_brief
 
 
-def operational_events(last_ingest: dict | None, freshness: dict | None) -> list[Operational]:
+def operational_events(last_ingest: dict | None) -> list[Operational]:
     """Only a condition that needs the owner is pushed as an event; the rest is footer text (R11 4.6)."""
     out = []
     if last_ingest and last_ingest.get("status") == "blocked" and str(last_ingest.get("error_code", "")).startswith("VNSTOCK"):

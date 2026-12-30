@@ -149,7 +149,7 @@ class Scope(unittest.TestCase):
         (t,) = running_tasks(self.s, NOW)
         self.assertEqual((t["kind"], t["planned"], t["done"], t["failed"], t["eta_s"]), ("fundamentals", 4, 1, 0, 3 * 3600))
         page = ui.App(self.s, now_fn=lambda: NOW, port=8765, token="t").handle("GET", "/system", HOST).text
-        self.assertIn("Financial statements: 1 of 4 names read. About 3 h", page)
+        self.assertIn("Tải báo cáo tài chính: xong 1/4 mã. Còn khoảng 3 giờ", page)
         self.assertNotEqual(rn.run_scan(self.s, now=NOW + dt.timedelta(hours=1)).status, "busy")
 
     def test_cli_plan(self):
@@ -283,7 +283,7 @@ class Metrics(unittest.TestCase):
     def test_a_bank_has_no_margins(self):                                                 # A-F5-b
         fs = load(statements(company("VCX", ctype="bank")), "VCX")
         m = by_id(fa.metrics(fs, close_kvnd=90.0))
-        for k in fa.SECTOR_NA:
+        for k in ("M03", "M04", "M05", "M08", "M09"):                                      # not meaningful for a bank (R07 table 5.3)
             self.assertEqual((m[k]["value"], m[k]["reason"]), (None, "NOT_COMPUTABLE_SECTOR"), k)
         self.assertIsNotNone(m["M06"]["value"])
         self.assertIsNotNone(m["M15"]["value"])

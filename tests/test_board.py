@@ -85,7 +85,7 @@ class TestBoardPage(BoardCase):
         self.assertNotRegex(r.text, r"(?i)https?://|<iframe|<img|<link|@import|url\(")
         self.assertEqual(re.findall(r'src="([^"]+)"', r.text), list(ui.BOARD_SCRIPTS))
         self.assertNotRegex(r.text, r"<script>(?!</script>)")                    # no inline script
-        self.assertNotIn("<script", self.board(g="all").text)                    # no chart, no script at all
+        self.assertEqual(re.findall(r'src="([^"]+)"', self.board(g="watch_wait").text), ["/static/board.js"])      # no chart: only the keys
         self.assertNotIn("script-src", self.get("/holdings").headers["Content-Security-Policy"])
 
     def test_static_files_are_a_fixed_list(self):
@@ -103,7 +103,7 @@ class TestBoardPage(BoardCase):
         self.assertIn(b"Licensed under Apache License 2.0", lib[:400])
 
     def test_no_advice_words_outside_the_disclaimer(self):                         # A-F1-e
-        for q in ({}, {"g": "all"}, {"g": "holding", "t": "S05"}, {"g": "setup", "t": "S30"}, {"g": "all", "t": "NEW"}):
+        for q in ({}, {"g": "all"}, {"g": "all", "t": "S30", "tab": "cm"}, {"g": "holding", "t": "S05"}, {"g": "setup", "t": "S30"}, {"g": "all", "t": "NEW"}):
             text = self.board(**q).text.replace(cm.DISCLAIMER, "").lower()
             self.assertFalse([w for w in cm.FORBIDDEN if w in text], q)
 
@@ -116,7 +116,7 @@ class TestBoardPage(BoardCase):
         self.assertNotIn("Giá chưa cập nhật.", self.board().text)
 
     def test_detail_shows_comments_by_block_checklist_and_actions(self):
-        t = self.board(g="setup", t="S30").text
+        t = self.board(g="setup", t="S30", tab="cm").text
         self.assertIn('id="chart" data-t="S30"', t)
         self.assertIn("Bảng 7 tiêu chí", t)
         self.assertIn("<h3>Kế hoạch / Vị thế</h3>", t)
@@ -125,14 +125,14 @@ class TestBoardPage(BoardCase):
         self.assertLess(t.index("<h3>Rủi ro</h3>") if "<h3>Rủi ro</h3>" in t else 0, t.index("<h3>Xu hướng</h3>"))
 
     def test_short_history_says_why_sma200_is_missing(self):                       # A-F1-g
-        self.assertIn("Chưa đủ 200 phiên để tính SMA200 (có 30 phiên).", self.board(g="all", t="NEW").text)
+        self.assertIn("Chưa đủ 200 phiên để tính SMA200 (có 30 phiên).", self.board(g="all", t="NEW", tab="cm").text)
         _, bars = self.api("bars", t="NEW")
         self.assertTrue(all(v is None for v in bars["sma"]["200"]))
         self.assertTrue(any(v is not None for v in bars["sma"]["20"]))
         self.assertIn("SMA200: chưa đủ 200 phiên (có 30 phiên), không vẽ.", bars["notes"])
 
     def test_sorting_filtering_and_unsortable_columns(self):
-        t = self.board(g="all", s="r", d="desc").text
+        t = self.get("/signals", g="all", s="r", d="desc").text
         self.assertLess(t.index(">S34<"), t.index(">S33<"))
         self.assertNotIn("s=k", t)                                                   # x/7 has no sort link
         self.assertNotIn("s=m", t)
@@ -161,6 +161,62 @@ class TestBoardPage(BoardCase):
         self.assertIn("Chưa có ảnh chụp thị trường", r.text)
         self.assertEqual(empty.handle("GET", "/api/bars?t=S10", HOST).status, 404)
         self.assertEqual(empty.handle("GET", "/api/board", HOST).status, 404)
+
+
+class TestDesk(BoardCase):                                                            # spec v7 F22
+    def test_three_panes_and_the_first_name_is_open(self):                            # A-F22-a
+        t = self.board(g="all", s="r", d="desc").text
+        left, mid, right = (t.index(f'class="pane {x}"') for x in ("left", "mid", "right"))
+        self.assertTrue(left < mid < right)
+        first = re.search(r'<tr class="sel"><td><a [^>]*><b>(\w+)</b>', t).group(1)
+        self.assertIn(f'id="chart" data-t="{first}"', t)
+        self.assertEqual(re.findall(r'class="names"><table><tr class="sel"', t), ['class="names"><table><tr class="sel"'])
+
+    def test_market_light_has_a_word_and_red_warnings_are_never_folded(self):          # A-F22-b, F22.3
+        t = self.board().text
+        self.assertRegex(t, r"● <b>(Thị trường (yếu|lẫn lộn|mạnh)|Chưa rõ thị trường)</b>")
+        later = ui.App(self.s, now_fn=lambda: dt.datetime(2026, 12, 16, 16, 0, tzinfo=VN_TZ), port=PORT, token="tok",
+                       session_fn=lambda s, n: {"source": "tcbs", "state": "EXPIRED"}, key_fn=lambda s: {"source": "fhsc", "state": "SOON", "days_left": 3, "due_on": "2026-12-19"})
+        for path in ("/board", "/signals"):
+            t = later.handle("GET", path + "?g=all", HOST).text
+            top, folded = t.split("lưu ý khác", 1)
+            self.assertIn("Phiên TCBS đã hết hạn.", top)
+            self.assertIn("Giá chưa cập nhật.", top)
+            self.assertLess(t.index("Giá chưa cập nhật."), t.index('class="sizes"'))
+            self.assertIn("Khóa API FHSC", folded)
+
+    def test_old_links_still_open_the_same_group_and_stock(self):                      # A-F22-c
+        t = self.board(g="setup", t="S30").text
+        self.assertIn('id="chart" data-t="S30"', t)
+        self.assertRegex(t, r'g=setup" class="on"')
+
+    def test_the_four_sizes_add_up_to_the_group(self):                                 # A-F22-e
+        counts = {}
+        for path in ("/board", "/signals"):
+            t = self.get(path, g="all").text
+            four = [int(x) for x in re.findall(r'title="(\d+) mã"', t)]
+            total = int(re.search(r"<summary>[^<]*<span>(\d+)</span></summary><nav>", t).group(1))
+            self.assertEqual((sum(four), len(four)), (total, 4))
+            counts[path] = four
+        self.assertEqual(counts["/board"], counts["/signals"])
+        thin = self.board(g="all", z="K").text
+        self.assertNotIn("<b>S10</b>", thin)
+        self.assertIn("z=all", self.board(g="all", z="K").text.split('class="sizes"')[1].split("</div>")[0])     # a second click shows all
+        self.assertIn("z=K", re.search(r'<tr class="sel"><td><a href="([^"]+)"', thin).group(1))      # the list keeps the size
+
+    def test_navigation_and_search_work_without_script(self):                          # A-F22-d
+        t = self.get("/market").text
+        for path in ("/board", "/signals", "/market", "/holdings", "/plans", "/backtest", "/inbox", "/journal", "/system"):
+            self.assertIn(f'<a href="{path}"', t)
+            self.assertEqual(self.get(path).status, 200, path)
+        self.assertIn('<form method="get" action="/board" role="search"><input name="t"', t)
+        self.assertIn('data-t="S20"', self.board(t="s20").text)
+        self.assertIn('<summary class=on>Sổ của tôi: Vị thế</summary>', self.get("/holdings").text)
+
+    def test_drawing_buttons_need_no_server(self):                                     # F27: kept in the browser
+        t = self.board(g="all", t="S30").text
+        self.assertEqual(re.findall(r'data-draw="(\w+)"', t), ["c", "t", "r", "h", "v", "x", "all"])
+        self.assertNotIn("data-draw", self.get("/signals?g=all").text)
 
 
 class TestApi(BoardCase):

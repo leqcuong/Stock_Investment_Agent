@@ -136,7 +136,7 @@ class Build(unittest.TestCase):
                     {"ticker": "ZZZ", "state": "INSUFFICIENT_DATA", "flags": ["NO_BARS"], "quantity": 10}]
         setups = [{"ticker": "S30", "entry_session": "2026-12-14", "entry_cap_vnd": 30_000, "stop_vnd": 28_000, "plan_key": "S30-k"}]
         _, rows = self.build(statuses=statuses, setups=setups)
-        g = {s: r["groups"] for s, r in rows.items()}
+        g = {s: [x for x in r["groups"] if x != "signal"] for s, r in rows.items()}   # signals: tests/test_signals.py
         self.assertEqual(g["S05"], ["holding_review", "holding"])
         self.assertEqual(g["S20"], ["holding"])
         self.assertEqual(g["S30"], ["setup", "near"])                       # percentile 80-90 above SMA20 (S9)

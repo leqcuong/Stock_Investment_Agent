@@ -42,10 +42,10 @@ class Tokens(unittest.TestCase):
         for name in v.TEXT_TOKENS:
             for bg in v.BACKGROUNDS:
                 self.assertGreaterEqual(contrast(v.TOKENS[name], v.TOKENS[bg]), 4.5, f"{name} on {bg}")
-        self.assertGreaterEqual(contrast("#FFFFFF", v.TOKENS["brand"]), 4.5, "button text")
+        self.assertGreaterEqual(contrast(v.TOKENS["on-brand"], v.TOKENS["brand"]), 4.5, "button text")
 
     def test_every_page_uses_the_token_layer(self):
-        self.assertIn("--surface:#131722", v.CSS)
+        self.assertIn("--surface:" + v.TOKENS["surface"], v.CSS)
         from ai_stock_scanner.ui import board as bd
         for css in (v.CSS, bd.CSS):                                                       # no light surface is left
             self.assertNotRegex(css, r"background:#f|#f6f7f9|#eef0f5|#e8eefc")
@@ -53,31 +53,36 @@ class Tokens(unittest.TestCase):
     def test_no_vendor_name_in_the_source(self):                                         # A-UI-e
         for p in (ROOT / "src").rglob("*"):
             if p.suffix in (".py", ".js", ".css", ".html") and "lightweight-charts" not in p.name:
-                self.assertNotIn("fireant", p.read_text(encoding="utf-8").lower(), str(p))
+                self.assertNotRegex(p.read_text(encoding="utf-8").lower(), r"fireant|ats[ _-]?v2", str(p))
 
 
 class Pages(BoardCase):
     def test_no_external_url_and_csp_unchanged(self):                                    # A-UI-a
-        for path in ("/", "/holdings", "/plans", "/inbox", "/journal", "/system", "/board?" + urlencode({"g": "all", "t": "S10"}),
-                     "/board?" + urlencode({"g": "all", "t": "S10", "tab": "ov"})):
+        for path in ("/holdings", "/plans", "/inbox", "/journal", "/system", "/board?" + urlencode({"g": "all", "t": "S10"}),
+                     "/board?" + urlencode({"g": "all", "t": "S10", "tab": "ov"}), "/signals?g=all", "/market"):
             r = self.ui.handle("GET", path, HOST)
             self.assertEqual(r.status, 200, path)
             self.assertNotRegex(r.text, r"https?://|=\"//|url\(", path)
             csp = r.headers["Content-Security-Policy"]
-            self.assertEqual(csp, ui.BOARD_CSP if path.startswith("/board") else ui.SECURITY["Content-Security-Policy"], path)
+            self.assertEqual(csp, ui.BOARD_CSP if path.startswith(("/board", "/signals", "/market")) else ui.SECURITY["Content-Security-Policy"], path)
 
-    def test_board_without_script_has_header_tabs_cards_movers_and_sectors(self):        # A-UI-c
-        t = self.board(g="all", t="S30").text
+    def test_market_page_has_cards_movers_and_sectors(self):                             # A-UI-c
+        t = self.get("/market").text
+        for text in ("Góc nhìn cổ phiếu", "Phiên 11/12/2026", "Tăng mạnh", "Giảm mạnh", "Giá trị giao dịch", "Ngành: RS20 trung vị",
+                     '<polyline points="', "Tăng: ", "Đứng: ", "Giảm: ", "Bản đồ nhiệt", "Theo ngành ("):
+            self.assertIn(text, t)
+
+    def test_board_without_script_has_header_and_tabs(self):                             # A-UI-c
+        t = self.board(g="all", t="S30", tab="ov").text
         for text in ("Tham chiếu", "Trần phiên tới", "Sàn phiên tới", "Cao 52 tuần", "Khối lượng", "Giá trị",
-                     "Nhận xét &amp; 7 tiêu chí", "Tổng quan", "Tài chính", "Biến động phiên 11/12/2026", "Tăng mạnh",
-                     "Giảm mạnh", "Giá trị giao dịch", "Ngành: RS20 trung vị", '<polyline points="', "Tăng ", "Đứng ", "Giảm "):
+                     "Nhận xét", "Kỹ thuật", "Tài chính"):
             self.assertIn(text, t)
         self.assertIn('data-tf="W"', t)
-        self.assertIn('data-sma="200"', t)
+        self.assertIn('data-ma="sma200"', t)
         self.assertIn('<div id="legend"', t)
 
     def test_tabs_are_addressed_by_the_url(self):
-        cm_ = self.board(g="all", t="S30").text
+        cm_ = self.board(g="all", t="S30", tab="cm").text
         self.assertIn("Bảng 7 tiêu chí", cm_)
         self.assertRegex(cm_, r'href="/board\?g=all&amp;t=S30[^"]*&amp;tab=ov"')
         ov = self.board(g="all", t="S30", tab="ov").text
@@ -85,7 +90,7 @@ class Pages(BoardCase):
         self.assertIn("Vị trí trong biên 52 tuần", ov)
         self.assertRegex(ov, r'href="/board\?g=all&amp;t=S31[^"]*&amp;tab=ov"')               # the list keeps the tab
         self.assertIn("Chưa có báo cáo tài chính", self.board(g="all", t="S30", tab="fin").text)
-        self.assertIn("Bảng 7 tiêu chí", self.board(g="all", t="S30", tab="nope").text)
+        self.assertIn("Gió ngành", self.board(g="all", t="S30", tab="nope").text)           # an unknown tab is the first one
 
     def test_breadth_adds_up_and_movers_are_liquid_only(self):                           # A-UI-f
         sc = connect(self.s.scanner_db, readonly=True)
@@ -105,8 +110,6 @@ class Pages(BoardCase):
         self.assertNotIn("LOW", listed)                                                   # thin: never a mover
         self.assertTrue(all(x["chg_1d"] > 0 for x in mv["up"]) and all(x["chg_1d"] < 0 for x in mv["down"]))
         self.assertLessEqual(len(mv["up"]), 10)
-        spark = ctx["market"]["strip"][0]["spark"]
-        self.assertEqual(len(spark), 30)
 
     def test_quote_metrics(self):
         s30 = self.api("stock", t="S30")[1]["row"]["metrics"]

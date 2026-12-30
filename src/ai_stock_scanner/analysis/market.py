@@ -13,7 +13,6 @@ from typing import Sequence
 from ai_stock_scanner.analysis.features import Day, change, sma
 
 INDEX_STRIP = ("VNINDEX", "VN30", "HNXINDEX", "UPCOMINDEX")
-SPARK_SESSIONS = 30               # closes drawn in an index card
 MOVERS_N = 10
 UNCLASSIFIED = "UNCLASSIFIED"
 ICB_NAMES = {"0500": "Dầu khí", "1300": "Hóa chất", "1700": "Tài nguyên cơ bản", "2300": "Xây dựng và vật liệu",
@@ -36,7 +35,7 @@ def index_strip(index_days: dict[str, Sequence[Day]]) -> list[dict]:
         closes = [x.close for x in days]
         out.append({"symbol": sym, "d": days[-1].d if days else None, "close": closes[-1] if closes else None,
                     "chg_1d": round(change(closes, 1), 6) if change(closes, 1) is not None else None,
-                    "spark": [round(x, 2) for x in closes[-SPARK_SESSIONS:]]})
+                    "ret_60": round(change(closes, 60), 6) if change(closes, 60) is not None else None})
     return out
 
 

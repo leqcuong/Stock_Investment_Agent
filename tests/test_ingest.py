@@ -9,6 +9,7 @@ import sqlite3
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
@@ -176,6 +177,9 @@ class TestRefreshRun(unittest.TestCase):
         days = list(weekdays(D(2026, 12, 1), D(2026, 12, 11)))
         make_crawl_db(self.settings.crawl_db, days, {"AAA": days}, {"AAA": "HOSE"})
         self.calls = []
+        patch = mock.patch.object(rf, "fetch_world")             # never the network, whatever source this machine has set
+        self.world = patch.start()
+        self.addCleanup(patch.stop)
 
     def runs(self):
         c = connect(self.settings.scanner_db, readonly=True)
@@ -201,6 +205,7 @@ class TestRefreshRun(unittest.TestCase):
                        crawl=self.crawl_to(D(2026, 12, 14)))
         self.assertEqual((r.status, r.error_code), ("blocked", "VNSTOCK_AUTH_PROTOCOL"))
         self.assertEqual(self.calls, [])                                   # no crawl was attempted
+        self.world.assert_not_called()
         self.assertEqual(r.freshness["status"], "STALE")
         self.assertEqual(self.runs(), [("blocked", "VNSTOCK_AUTH_PROTOCOL", None, 0, 1)])
 
@@ -276,14 +281,14 @@ class TestRefreshRun(unittest.TestCase):
     def test_the_default_scope_reads_liquid_and_owned_names_but_named_symbols_stay_quick(self):   # A-F17-a
         days = list(weekdays(D(2026, 11, 2), D(2026, 12, 11)))
         conn = sqlite3.connect(self.settings.crawl_db)
-        for sym, vol, tier, ds in (("LIQ", 200_000, 2, days), ("THN", 100_000, 2, days), ("DEL", 900_000, 4, days),
+        for sym, vol, tier, ds in (("LIQ", 200_000, 2, days), ("THN", 80_000, 2, days), ("DEL", 900_000, 4, days),
                                    ("OLD", 900_000, 3, list(weekdays(D(2026, 8, 3), D(2026, 9, 11)))), ("NEW", 900_000, 2, days[-19:]),
                                    ("E1VFVN30", 900_000, 1, days)):
             conn.execute("INSERT INTO symbols(symbol,exchange,tier) VALUES(?,'HOSE',?)", (sym, tier))
             conn.executemany("INSERT INTO daily_bars VALUES(?,?,'b',20,20,20,20,?,'t','x')", [(sym, d, vol) for d in ds])
         conn.commit()
         conn.close()
-        self.assertEqual(rf.liquid_symbols(self.settings), ["LIQ"])                 # 4 bn; THN trades 2 bn a day
+        self.assertEqual(rf.liquid_symbols(self.settings), ["LIQ"])                 # 4 bn; THN trades 1.6 bn a day
         self.assertEqual(rf.liquid_coverage(self.settings, "2026-12-11"), 1.0)
         self.assertEqual(rf.liquid_coverage(self.settings, "2026-12-14"), 0.0)
         app = init_database(self.settings.app_state_db, APP_STATE_MIGRATIONS, db_kind="app_state", data_mode="real")

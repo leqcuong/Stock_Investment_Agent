@@ -21,11 +21,13 @@ from test_plans import PlanCase, at  # noqa: E402
 from ai_stock_scanner import cli, scheduling  # noqa: E402
 from ai_stock_scanner.alerts import run as rn  # noqa: E402
 from ai_stock_scanner.analysis import factors  # noqa: E402
+from ai_stock_scanner.config import Remote  # noqa: E402
 from ai_stock_scanner.holdings import commands as hc  # noqa: E402
 from ai_stock_scanner.storage.db import connect, init_database  # noqa: E402
 from ai_stock_scanner.storage.schema import SCANNER_MIGRATIONS  # noqa: E402
 from ai_stock_scanner.backup import service as bk  # noqa: E402
 from ai_stock_scanner.ui import app as ui  # noqa: E402
+from ai_stock_scanner.ui import book  # noqa: E402
 from ai_stock_scanner.ui import views as v  # noqa: E402
 
 PORT = 8765
@@ -70,8 +72,29 @@ class TestSecurity(UiCase):
     def test_wrong_host_is_refused_and_localhost_is_allowed(self):
         self.assertEqual(self.ui.handle("GET", "/", {"host": "evil.example"}).status, 421)
         self.assertEqual(self.ui.handle("GET", "/", {"host": f"127.0.0.1:{PORT + 1}"}).status, 421)
-        self.assertEqual(self.ui.handle("GET", "/", {"host": f"localhost:{PORT}"}).status, 200)
+        self.assertEqual(self.ui.handle("GET", "/", {"host": f"localhost:{PORT}"}).headers["Location"], "/board")
         self.assertEqual(self.ui.handle("GET", "/", {}).status, 421)
+
+    def test_the_phone_sees_only_with_the_owners_login_and_cannot_write(self):          # ADR-016
+        far = {"host": "pc.tail1.ts.net", "X-Forwarded-For": "100.64.0.2"}
+        me = {**far, "Tailscale-User-Login": "Owner@example.com"}
+        self.assertEqual(self.ui.handle("GET", "/holdings", me).status, 421)              # off by default
+        self.assertEqual(self.ui.handle("GET", "/holdings", {**HOST, "X-Forwarded-For": "1.2.3.4"}).status, 403)
+        self.ui.settings = self.s.model_copy(update={"remote": Remote(host="pc.tail1.ts.net", login="owner@example.com")})
+        r = self.ui.handle("GET", "/holdings", me)
+        self.assertEqual(r.status, 200)
+        self.assertIn("Đang xem từ xa", r.text)
+        self.assertNotIn("Đang xem từ xa", self.get("/holdings").text)
+        for bad in (far, {**far, "Tailscale-User-Login": ""}, {**far, "Tailscale-User-Login": "other@example.com"},      # a public address (Funnel) has no login
+                    {"host": "pc.tail1.ts.net"}, {**HOST, "X-Forwarded-Host": "pc.tail1.ts.net"}):
+            self.assertEqual(self.ui.handle("GET", "/holdings", bad).status, 403, bad)
+        self.assertEqual(self.ui.handle("GET", "/holdings", {**me, "host": "evil.example"}).status, 421)
+        body = urlencode({"_token": "tok", "session": "2026-11-06", "body": "x"}).encode()
+        self.assertEqual(self.ui.handle("POST", "/act/note_add", me, body).status, 403)
+        self.assertEqual(self.rows("SELECT COUNT(*) FROM journal_note"), [(0,)])
+        for half in (Remote(host="pc.tail1.ts.net"), Remote(login="owner@example.com")):
+            self.ui.settings = self.s.model_copy(update={"remote": half})
+            self.assertEqual(self.ui.handle("GET", "/holdings", me).status, 421)
 
     def test_every_action_needs_the_token(self):
         names = [n[3:] for n in dir(ui.App) if n.startswith("_a_")]
@@ -88,7 +111,7 @@ class TestSecurity(UiCase):
         self.assertEqual(ok.status, 303)
 
     def test_headers_forbid_framing_caching_and_any_external_load(self):
-        r = self.get("/")
+        r = self.get("/holdings")
         self.assertEqual(r.headers["X-Frame-Options"], "DENY")
         self.assertEqual(r.headers["Cache-Control"], "no-store")
         self.assertIn("default-src 'none'", r.headers["Content-Security-Policy"])
@@ -97,14 +120,14 @@ class TestSecurity(UiCase):
     def test_no_page_loads_anything_from_the_network_or_runs_script(self):
         self.build()
         self.alarm()
-        for p in ("/", "/holdings", "/plans", "/inbox", "/journal", "/system"):
+        for p in ("/holdings", "/plans", "/inbox", "/journal", "/system"):
             t = self.get(p).text
             self.assertNotRegex(t, r"(?i)<script|<iframe|<img|<link|https?://|src=|@import|url\(", p)
 
     def test_oversized_posts_and_unknown_routes(self):
         self.assertEqual(self.ui.handle("POST", "/act/note_add", HOST, b"x" * (ui.MAX_BODY + 1)).status, 413)
         self.assertEqual(self.get("/nope").status, 404)
-        self.assertEqual(self.ui.handle("POST", "/", HOST, b"").status, 405)
+        self.assertEqual(self.ui.handle("POST", "/holdings", HOST, b"").status, 405)
         self.assertEqual(self.get("/act/note_add").status, 404)
         self.assertEqual(self.post("does_not_exist").status, 404)
 
@@ -115,8 +138,8 @@ class TestSecurity(UiCase):
         t = self.get("/journal").text
         self.assertNotIn("<script>", t)
         self.assertIn("&lt;script&gt;", t)
-        self.assertNotIn("<b>x</b>", self.get("/?msg=%3Cb%3Ex%3C%2Fb%3E").text)
-        self.assertIn("&lt;b&gt;x&lt;/b&gt;", self.get("/?msg=%3Cb%3Ex%3C%2Fb%3E").text)
+        self.assertNotIn("<b>x</b>", self.get("/holdings?msg=%3Cb%3Ex%3C%2Fb%3E").text)
+        self.assertIn("&lt;b&gt;x&lt;/b&gt;", self.get("/holdings?msg=%3Cb%3Ex%3C%2Fb%3E").text)
 
     def test_escaping_covers_quotes_so_a_value_cannot_break_out_of_an_attribute(self):
         self.assertEqual(v.esc("<a href=\"x\">&'"), "&lt;a href=&quot;x&quot;&gt;&amp;&#x27;")
@@ -151,7 +174,7 @@ class TestSecurity(UiCase):
         c.request("GET", "/system")
         r = c.getresponse()
         self.assertEqual(r.status, 200)
-        self.assertIn(b"Backup", r.read())
+        self.assertIn("Sao lưu", r.read().decode("utf-8"))
         c.close()
         c = http.client.HTTPConnection("127.0.0.1", app.port, timeout=10)
         c.request("GET", "/", headers={"Host": "evil.example"})
@@ -163,66 +186,52 @@ class TestSecurity(UiCase):
 # ------------------------------------------------------------------------------------------------ pages
 class TestPages(UiCase):
     def test_every_page_renders_with_nothing_recorded(self):
-        for p in ("/", "/holdings", "/plans", "/inbox", "/journal", "/system"):
+        for p in ("/holdings", "/plans", "/inbox", "/journal", "/system"):
             r = self.get(p)
             self.assertEqual(r.status, 200, p)
-            self.assertIn("Analysis only", r.text)
-        self.assertIn("No open positions recorded", self.get("/holdings").text)
-        self.assertIn("No buy plans saved", self.get("/plans").text)
+            self.assertIn("Chỉ để phân tích", r.text)
+        self.assertIn("Chưa ghi vị thế nào", self.get("/holdings").text)
+        self.assertIn("Chưa có kế hoạch mua nào", self.get("/plans").text)
 
     def test_every_page_renders_when_the_databases_are_missing(self):
         (self.dir / "market_daily.sqlite").unlink()
         self.app.close()
         for f in self.dir.glob("app_state.sqlite*"):
             f.unlink()
-        for p in ("/", "/holdings", "/plans", "/inbox", "/journal", "/system"):
+        for p in ("/holdings", "/plans", "/inbox", "/journal", "/system"):
             self.assertEqual(self.get(p).status, 200, p)
-        self.assertIn("EMPTY", self.get("/").text.upper())
+        self.assertIn("Chưa có dữ liệu giá trên máy", self.get("/system").text)
 
-    def test_overview_is_loud_about_stale_prices_and_missing_backup(self):
-        (self.dir / "market_daily.sqlite").unlink()
-        self.make_crawl(last=self.NOW.date().replace(day=3))
-        t = self.get("/").text
-        self.assertIn("Prices are stale", t)
-        self.assertIn("Backup: NONE yet", t)
-        self.assertIn("banner bad", t)
+    def test_a_missing_or_old_backup_is_said_on_the_desk(self):
+        rn.run_scan(self.s, now=self.NOW)
+        self.assertIn("Sao lưu: CHƯA CÓ", self.get("/board").text)
+        bk.backup_now(self.s, self.NOW, force=True)
+        self.assertNotIn("Sao lưu: ", self.get("/board").text)
 
-    def test_a_backup_on_another_drive_with_a_passed_drill_is_shown_as_good_news_otherwise_as_a_warning(self):
-        with mock.patch.object(bk, "same_drive", return_value=False):
-            bk.backup_now(self.s, self.NOW, force=True)
-        self.assertNotIn('banner good">Backup', self.get("/").text)         # no drill yet
-        bk.restore_drill(self.s, self.NOW)
-        self.assertIn('banner good">Backup', self.get("/").text)
-        import shutil
-        shutil.rmtree(bk.backup_root(self.s))
-        self.assertIn('banner bad">Backup: NONE', self.get("/").text)
-
-    def test_overview_says_prices_are_current_when_they_are(self):
-        self.assertIn("Prices are current to the close of 2026-11-06", self.get("/").text)
-
-    def test_a_breached_stop_is_the_first_thing_on_the_overview(self):
-        self.alarm()
-        t = self.get("/").text
-        self.assertIn("Holdings needing review", t)
-        self.assertIn("INVALIDATED", t)
-        self.assertLess(t.index("Holdings needing review"), t.index("Conditional buy setups"))
-        self.assertIn("Sellable at the next open", t)
+    def test_system_page_says_prices_are_current_when_they_are(self):
+        self.assertIn("Giá đã cập nhật tới phiên 06/11/2026", self.get("/system").text)
 
     def test_holdings_table_and_details(self):
         self.alarm()
         t = self.get("/holdings").text
-        for needle in ("<b>AAA</b>", "INVALIDATED", "130,000", "125,000", "Details", "end-of-day estimates".lower()):
-            self.assertIn(needle, t.lower() if needle.islower() else t, needle)
-        self.assertIn("Record a trade", t)
-        self.assertIn("What your broker app shows", t)
+        for needle in ("<b>AAA</b>", "Đóng cửa dưới mức cắt lỗ", "INVALIDATED", "130.000", "125.000", "-3,85%", "Chi tiết", "Ước tính theo giá đóng cửa",
+                       "Ghi giao dịch", "Số liệu trên ứng dụng của công ty chứng khoán"):
+            self.assertIn(needle, t, needle)
+
+    def test_every_state_and_flag_has_vietnamese_words(self):
+        from ai_stock_scanner.holdings.monitor import SEVERITY
+        from ai_stock_scanner.holdings.report import FLAG_TEXT
+        self.assertEqual(set(book.FLAG_VI), set(FLAG_TEXT))
+        for state in SEVERITY:
+            self.assertNotEqual(v.state_text(state), state)
 
     def test_plans_list_and_detail_with_the_plan_actions(self):
         self.build()
         t = self.get("/plans").text
-        self.assertIn("ENTRY_SETUP", t)
+        self.assertIn("Chờ phiên vào", t)
         key = "AAA|2026-11-06|r0"
         d = self.get("/plan?key=" + key.replace("|", "%7C")).text
-        for needle in ("Reasons not to act", "Not an order and not advice", "Record the fill", "Not buying", "CANNOT BE ASSESSED"):
+        for needle in ("Reasons not to act", "Not an order and not advice", "Ghi lần mua đã khớp", "Không mua", "CANNOT BE ASSESSED"):
             self.assertIn(needle, d)
         self.assertEqual(self.get("/plan?key=nope").status, 404)
 
@@ -231,20 +240,20 @@ class TestPages(UiCase):
         rn.run_scan(self.s, now=self.NOW)
         t = self.get("/inbox").text
         self.assertIn("INVALIDATED", t)
-        self.assertIn("Acknowledge all unread", t)
-        self.assertIn("1 unread alert", self.get("/").text)
+        self.assertIn("Đánh dấu đã đọc tất cả", t)
+        self.assertIn("1 mục chưa đọc", t)
+        self.assertIn("Bản tin cuối ngày gần nhất", t)
         self.follow(self.post("inbox_ack", {"key": "all"}, nxt="/inbox"))
-        self.assertIn("Nothing here", self.get("/inbox").text)
+        self.assertIn("Không có mục nào", self.get("/inbox").text)
         shown = self.get("/inbox?all=1").text
         self.assertIn("INVALIDATED", shown)
-        self.assertNotIn(">Acknowledge</button>", shown)                   # a read item has no button
-        self.assertIn("0 unread alert", self.get("/").text)
+        self.assertNotIn(">Đã đọc</button>", shown)                   # a read item has no button
 
     def test_system_page_states_data_backup_scheduler_and_settings(self):
         t = self.get("/system").text
-        for needle in ("Data", "Backup", "Scheduler", "Settings in effect", "Equity is not set", "placeholders", "Not checked in this session"):
+        for needle in ("Dữ liệu", "Sao lưu", "Lịch chạy", "Thiết lập đang dùng", "Chưa khai vốn", "giá trị tạm", "Chưa kiểm tra"):
             self.assertIn(needle, t)
-        self.assertIn("command line only", t)                       # live restore is not offered on screen
+        self.assertIn("chỉ làm được từ dòng lệnh", t)                       # live restore is not offered on screen
         self.assertNotIn('action="/act/backup_restore"', t)
 
 
@@ -253,11 +262,11 @@ class TestActions(UiCase):
     def test_record_a_trade_then_see_it_on_holdings_and_in_the_journal(self):
         r = self.post("trade_add", {"ticker": "aaa", "side": "buy", "date": "2026-11-02", "qty": "100", "price": "120000", "fee": "0", "tax": "", "note": "n"})
         lvl, msg = self.flash(r)
-        self.assertEqual((lvl, msg), ("ok", "Recorded trade 1."))
+        self.assertEqual((lvl, msg), ("ok", "Đã ghi giao dịch 1."))
         self.assertEqual(self.rows("SELECT ticker, side, quantity, price_vnd, fee_vnd, source FROM trade"), [("AAA", "BUY", 100, 120_000, 0, "manual")])
-        self.assertIn("Recorded trade 1.", self.follow(r).text)
+        self.assertIn("Đã ghi giao dịch 1.", self.follow(r).text)
         self.assertIn("<b>AAA</b>", self.get("/holdings").text)
-        self.assertIn("120,000", self.get("/journal").text)
+        self.assertIn("120.000", self.get("/journal").text)
 
     def test_bad_input_shows_a_plain_error_and_writes_nothing(self):
         for form, text in (({"ticker": "AAA", "side": "buy", "date": "2026-11-02", "qty": "0", "price": "1000"}, "at least 1"),
@@ -281,9 +290,9 @@ class TestActions(UiCase):
     def test_void_a_trade_needs_a_reason_and_keeps_the_record(self):
         self.post("trade_add", {"ticker": "AAA", "side": "buy", "date": "2026-11-02", "qty": "100", "price": "120000"})
         self.assertEqual(self.flash(self.post("trade_void", {"trade_id": "1", "reason": ""}, nxt="/journal"))[0], "err")
-        self.assertEqual(self.flash(self.post("trade_void", {"trade_id": "1", "reason": "typo"}, nxt="/journal")), ("ok", "Voided trade 1."))
+        self.assertEqual(self.flash(self.post("trade_void", {"trade_id": "1", "reason": "typo"}, nxt="/journal")), ("ok", "Đã hủy giao dịch 1."))
         self.assertEqual(self.rows("SELECT COUNT(*) FROM trade"), [(1,)])
-        self.assertIn("VOIDED", self.get("/journal").text)
+        self.assertIn("ĐÃ HỦY", self.get("/journal").text)
         self.assertEqual(self.flash(self.post("trade_void", {"trade_id": "x", "reason": "r"}))[0], "err")
 
     def test_save_a_plan_refuses_a_stop_at_or_above_cost(self):
@@ -304,35 +313,35 @@ class TestActions(UiCase):
         form = {"plan": key, "ticker": "AAA", "side": "buy", "date": "2026-11-09", "qty": "100", "price": "127000", "fee": "0"}
         lvl, msg = self.flash(self.post("trade_add", form, nxt="/plan?key=" + key.replace("|", "%7C")))
         self.assertEqual(lvl, "ok", msg)
-        self.assertIn("against the plan", msg)
+        self.assertIn("theo kế hoạch", msg)
         self.assertIn("SIZE_NOT_ASSESSED", msg)
-        self.assertIn("Stop and time exit saved", msg)
+        self.assertIn("Đã lưu cắt lỗ và hạn thoát", msg)
         self.assertEqual(len(self.rows("SELECT * FROM holding_plan")), 1)
         d = self.get("/plan?key=" + key.replace("|", "%7C")).text
-        self.assertIn("Status: <b>FILLED</b>", d)
-        self.assertNotIn("Record the fill", d)
+        self.assertIn("Trạng thái: <b>Đã mua</b>", d)
+        self.assertNotIn("Ghi lần mua đã khớp", d)
         self.assertEqual(self.flash(self.post("plan_outcome", {"key": key, "action": "cancel"}))[0], "err")
 
     def test_skip_and_cancel_a_plan(self):
         self.build()
         self.assertEqual(self.flash(self.post("plan_outcome", {"key": "AAA|2026-11-06|r0", "action": "skip_gap", "reason": "gapped"}))[1],
-                         "AAA: recorded SKIPPED_GAP_UP.")
+                         "AAA: đã ghi. Bỏ qua: mở cửa vượt giá vào.")
         self.assertEqual(self.flash(self.post("plan_outcome", {"key": "BBB|2026-11-06|r0", "action": "bogus"}))[0], "err")
         self.assertEqual(self.flash(self.post("plan_outcome", {"key": "ZZZ|x|r0", "action": "cancel"}))[0], "err")
-        self.assertIn("SKIPPED_GAP_UP", self.get("/plans").text)
+        self.assertIn("Bỏ qua: mở cửa vượt giá vào", self.get("/plans").text)
         d = self.get("/plan?key=AAA%7C2026-11-06%7Cr0").text
-        self.assertNotIn("Record the fill", d)
-        self.assertNotIn("Not buying", d)                              # already decided: no second decision form
+        self.assertNotIn("Ghi lần mua đã khớp", d)
+        self.assertNotIn("Không mua</h2>", d)                              # already decided: no second decision form
 
     def test_journal_notes_and_watchlist(self):
         self.assertEqual(self.flash(self.post("note_add", {"session": "2026-11-06", "body": "  "}, nxt="/journal"))[0], "err")
         self.assertEqual(self.flash(self.post("note_add", {"session": "2026-11-06", "body": "x" * 4001}, nxt="/journal"))[0], "err")
-        self.assertEqual(self.flash(self.post("note_add", {"session": "2026-11-06", "body": "waited for the open"}, nxt="/journal"))[1], "Note saved.")
+        self.assertEqual(self.flash(self.post("note_add", {"session": "2026-11-06", "body": "waited for the open"}, nxt="/journal"))[1], "Đã lưu ghi chú.")
         self.assertIn("waited for the open", self.get("/journal").text)
-        self.assertEqual(self.flash(self.post("watch_add", {"ticker": "fpt"}, nxt="/journal"))[1], "Added to the watchlist.")
-        self.assertEqual(self.flash(self.post("watch_add", {"ticker": "FPT"}, nxt="/journal"))[1], "Already on the watchlist.")
+        self.assertEqual(self.flash(self.post("watch_add", {"ticker": "fpt"}, nxt="/journal"))[1], "Đã thêm vào danh sách theo dõi.")
+        self.assertEqual(self.flash(self.post("watch_add", {"ticker": "FPT"}, nxt="/journal"))[1], "Đã có trong danh sách theo dõi.")
         self.assertIn("<b>FPT</b>", self.get("/journal").text)
-        self.assertEqual(self.flash(self.post("watch_remove", {"ticker": "FPT"}, nxt="/journal"))[1], "Removed.")
+        self.assertEqual(self.flash(self.post("watch_remove", {"ticker": "FPT"}, nxt="/journal"))[1], "Đã bỏ khỏi danh sách theo dõi.")
         self.assertEqual(self.rows("SELECT COUNT(*) FROM watchlist"), [(0,)])
 
     def test_backup_drill_and_scheduler_buttons(self):
@@ -341,8 +350,8 @@ class TestActions(UiCase):
         self.assertEqual(lvl, "ok", msg)
         self.assertEqual(self.flash(self.post("backup_drill", nxt="/system"))[0], "ok")
         t = self.get("/system").text
-        self.assertIn("last verified copy", t)
-        self.assertIn("passed", t)
+        self.assertIn("bản đã kiểm tra gần nhất", t)
+        self.assertIn("Diễn tập khôi phục: đạt", t)
         with mock.patch.object(scheduling, "task_status", return_value=(False, "not registered")):
             self.assertEqual(self.flash(self.post("sched_check", nxt="/system"))[0], "ok")
         self.assertIn("not registered", self.get("/system").text)
